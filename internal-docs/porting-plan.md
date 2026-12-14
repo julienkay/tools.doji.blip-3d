@@ -1,0 +1,78 @@
+# Porting plan
+
+How BLIP-3D runs on Inference Engine, what each stage needs, and the order of work. Update this page when a stage lands or a decision changes.
+
+## Upstream
+
+- Weights: [weikaih/BLIP-3D](https://huggingface.co/weikaih/BLIP-3D), CC BY-NC 4.0.
+- Code: [SalesforceAIResearch/BLIP-3D](https://github.com/SalesforceAIResearch/BLIP-3D) at `a9a4fa5c7cff5b072eef8af83553d636c07e592d`.
+- Decoders and flow architecture: [microsoft/TRELLIS.2](https://github.com/microsoft/TRELLIS.2) at `75fbf0183001ed9876c8dbb35de6b68552ee08bd` (MIT).
+- Frozen decoders: [microsoft/TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) `ckpts/shape_dec_next_dc_f16c32_fp16` and `ckpts/tex_dec_next_dc_f16c32_fp16`; the SS decoder is the TRELLIS (v1) sparse-structure decoder (`ss_dec_conv3d_16l8_fp16` of microsoft/TRELLIS-image-large). Both MIT.
+- Encoders: `Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203` (Apache 2.0) and `camenduru/dinov3-vitl16-pretrain-lvd1689m@3c276edd87d6f6e569ff0c4400e086807d0f3881` (DINOv3 License).
+
+Clones of the two repositories are in `.cache/src` (ignored by git).
+
+## Pipeline (512³ cascade)
+
+| Stage | Network | Size | Tokens | Inference Engine work |
+|---|---|---|---|---|
+| Prompt and image prep | Qwen3-VL processor, chat template | - | - | C#: tokenizer (tools.doji.tokenizers), image resize and patching |
+| Qwen hidden states | Qwen3-VL-2B, last hidden layer after the final RMSNorm, no LM head | 2.1B | prompt + 1024 per view | tools.doji.transformers Qwen3 decoder, prefill only; vision tower and mRoPE are new |
+| DINO features | DINOv3 ViT-L/16, 512 x 512, final norm skipped, un-affine LayerNorm | 0.3B | 1029 per view | Plain ViT: graph in code with flash attention |
+| Connector, one per tower | in_proj 2048 -> 1024, 2 pre-norm blocks with QK LayerNorm, out LayerNorm, plus segment, patch and view codes | 27M | as conditioning | Graph in code; codes in C# |
+| Sparse structure flow | TRELLIS.2 SS DiT, 30 blocks, 1536 wide, 12 heads, 3D RoPE, cross attention to the conditioning | 1.3B | 4096 (16³) | Dense DiT: BlockQuant MatMul, flash attention, fused adaLN |
+| SS decoder | TRELLIS SS VAE decoder, dense Conv3d, 16³ -> 64³ occupancy | small | dense | Conv3D in Inference Engine; check the dispatch limits |
+| Occupancy to coords | 64³ > 0, max-pool to 32³, argwhere | - | - | C# or a compute shader |
+| Shape flow | TRELLIS.2 SLat DiT, same blocks as SS, sparse tokens | 1.3B | N voxels at 32³ (a few thousand to tens of thousands) | Same DiT graph with a dynamic token axis and RoPE from the voxel coords |
+| Texture flow | Same, input is concat of noise and the normalized shape latent (64 channels) | 1.3B | N | Same graph |
+| Shape decoder | TRELLIS.2 FlexiDualGrid sparse U-Net VAE decoder, ConvNeXt blocks, 4 channel-to-spatial upsamplings, 32³ -> 512³ | 0.47B | grows to the surface voxels at 512³ | New: sparse submanifold Conv3d and subdivision |
+| Texture decoder | Same family, guided by the shape decoder's subdivisions | similar | same | Same layers |
+| Mesh extraction | `o_voxel.convert.flexible_dual_grid_to_mesh` | - | - | C# with Burst |
+| Texture bake and GLB | `o_voxel.postprocess.to_glb` (decimate, remesh, UV unwrap, bake) | - | - | Later: a Unity Mesh with vertex attributes first, baking after |
+
+Sampler: rectified flow Euler, `t' = r t / (1 + (r - 1) t)`, CFG inside an interval with rescale (`blip3d/infer/schedule.py`). Presets in `blip3d/infer/presets.py`: 24 steps per stage for image and text input.
+
+The 1024³ cascade adds `shape_1024_ema` and `tex_1024_ema` (1.3B each) and the shape decoder's upsample path. It comes after the 512³ cascade.
+
+## What the checkpoints hold
+
+Header reads (HTTP range, no download) show bfloat16 tensors only:
+
+- `ss_ema/model.safetensors` (2.6 GB): `ss_flow.*` 1.3B, `diffusion_connector.*` 27M, `dino_view_embed`, `repa_projector.*` (training only, skip), `rope_phases` (complex64, rebuilt in code).
+- `shape_ema/model.safetensors` (8.7 GB): `shape_slat_512.*` 1.3B (the trained tower), `diffusion_connector.*`, `dino_view_embed`, and `trellis_decoders.*`: copies of the TRELLIS.2 shape and texture flows (2 x 1.3B, not used by the cascade) and `trellis_decoders.sc_vae_decoder.*` 0.47B (the shape decoder).
+- `tex_ema` is laid out like `shape_ema`.
+
+So the converter reads only the needed tensors through range requests. The full files never need to be on disk.
+
+## Weights: GGUF, as small as possible
+
+- One GGUF file per network, made by `tooling/` scripts from range reads of the upstream safetensors.
+- DiT linear weights (k = 1536, 1024 or 8192, all multiples of 256): try Q4_K first, then Q3_K and Q2_K. Choose the smallest type whose output passes the quality check below. Keep F16 for norms, modulation biases, the input and output layers and the timestep MLP.
+- Qwen3-VL-2B: use an existing GGUF (Q4_K_M or smaller) if its tensors match; only the hidden states are needed, so drop the LM head.
+- DINOv3 and the decoders: Q8_0 for the linear and conv weights first. A 3³ sparse conv is a matmul with k = 27 x C_in, so BlockQuant applies.
+- Published to a Doji Hugging Face repository and listed in `model-hub-manifest.json`. The package reads each file with `Hub.GetFilePathAsync` and builds the graph with `ExternalWeights`. Model Hub downloads the files the first time and later updates.
+
+Quality check for a quant type: same seed, same conditioning; compare the flow velocity with the bfloat16 reference at fixed `t` (relative error), then the end result (occupancy IoU for SS, Chamfer distance of the decoded mesh). Record the numbers in `internal-docs/validation.md`.
+
+## Speed and VRAM
+
+- Load one stage at a time: encoders, then SS, then shape, then texture, then decoders. Release each worker before the next. Peak VRAM is then one flow (about 0.75 GB at Q4_K) plus activations.
+- Flash attention for self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens). Compute the cross attention K and V of the conditioning once per stage, not once per step.
+- CFG: run the conditional and unconditional passes as a batch of 2 only inside the guidance interval; outside, one pass.
+- `Fused.GatedAddRMSNorm` does not fit as is: TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation. Add a fused LayerNorm-modulate layer to sentis-utils if the unfused ops are slow.
+- Sparse conv: a gather-GEMM layer in sentis-utils (neighbour map built once per resolution level on the GPU, then one BlockQuant MatMul over the gathered 27 x C_in rows, or 27 accumulated matmuls). The decoders reach hundreds of thousands of voxels at 512³: check the dispatch limits.
+
+## Order of work
+
+1. Converter: range reads to GGUF for the SS flow and its connector. Python reference for one velocity call with fixed inputs, saved as fixtures (needs a CUDA PyTorch with TRELLIS.2's flow modules only; no sparse-conv extension for this step).
+2. SS flow graph in C#, parity test against the fixtures.
+3. SS decoder and occupancy to coords. First visible result: a voxel preview of the structure.
+4. Shape and texture flows (same graph, sparse tokens).
+5. Sparse conv layer in sentis-utils, then the shape decoder and FlexiDualGrid mesh extraction. First mesh.
+6. Texture decoder, vertex colours and PBR attributes on the mesh.
+7. Conditioning: DINOv3 (image input), then Qwen3-VL (text and image input). Until then, fixtures of the conditioning tokens drive the flows.
+8. Texture baking and GLB export, the 1024³ cascade, Samples, docs.
+
+## Licenses
+
+The BLIP-3D weights are CC BY-NC 4.0, and DINOv3 has its own license. The package code is MIT. The README and the model card must say that the models are for non-commercial use.
