@@ -1,0 +1,32 @@
+{
+  "name": "tools.doji.blip-3d",
+  "version": "0.1.0",
+  "displayName": "BLIP-3D",
+  "description": "Text-, image- and multi-view-to-3D generation with PBR materials in Unity, running BLIP-3D on Inference Engine.",
+  "author": {
+    "name": "Doji Technologies",
+    "url": "https://docs.doji-tech.com/tools.doji.blip-3d",
+    "email": "support@doji-tech.com"
+  },
+  "unity": "6000.6",
+  "unityRelease": "4f1",
+  "documentationUrl": "https://docs.doji-tech.com/tools.doji.blip-3d",
+  "samples": [
+    {
+      "displayName": "Shared Sample Assets (Required)",
+      "description": "Shared resources for samples. All other samples depend on this being imported.",
+      "path": "Samples~/00-SharedSampleAssets"
+    },
+    {
+      "displayName": "Basic Sample",
+      "description": "Basic example on how to use BLIP-3D.",
+      "path": "Samples~/01-BasicSample"
+    }
+  ],
+  "dependencies": {
+    "com.unity.ai.inference": "2.6.1",
+    "tools.doji.formats.gguf": "0.1.0",
+    "tools.doji.model-hub": "0.1.0",
+    "tools.doji.sentis-utils": "0.2.0"
+  }
+}

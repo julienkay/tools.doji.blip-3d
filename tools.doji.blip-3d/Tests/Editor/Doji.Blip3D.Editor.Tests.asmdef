@@ -1,0 +1,24 @@
+{
+    "name": "Doji.Blip3D.Editor.Tests",
+    "rootNamespace": "Doji.AI.Blip3D.Tests",
+    "references": [
+        "GUID:2fe50d8edd884119bc98b944f383b1e5",
+        "GUID:7193ce2a529a4c6b9b0aaa440d6ac66f"
+    ],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

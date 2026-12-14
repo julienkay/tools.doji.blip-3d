@@ -1,0 +1,11 @@
+apiRules:
+- include: # The namespaces to generate
+    uidRegex: ^Doji\.AI\.Blip3D
+    type: Namespace
+- include:
+    uidRegex: ^Global
+    type: Namespace
+- exclude:
+    uidRegex: ^Doji\.AI\.Blip3D\.Editor
+- exclude:
+    uidRegex: ^Doji\.AI\.Blip3D\.Samples
