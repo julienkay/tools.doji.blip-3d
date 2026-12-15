@@ -216,7 +216,6 @@ namespace Doji.AI.Blip3D {
             h += cond[.., ..1, ..1] * 0f;
             var (cos, sin) = Rope(GridCoords(r), config.HeadDim);
             h = Blocks(w, config, h, t, cond, cos, sin);
-            h = F.LayerNorm(h, Ones(config.ModelChannels), Zeros(config.ModelChannels), TorchEps);
             h = Linear(w, h, "flow.out_layer");
             graph.AddOutput(h.Transpose(1, 2).Reshape(new[] { -1, config.OutChannels, r, r, r }), "velocity");
             return w.Compile();
@@ -224,8 +223,14 @@ namespace Doji.AI.Blip3D {
 
         /// <summary>
         /// The time embedding, the shared adaLN modulation and the <c>ModulatedTransformerCrossBlock</c>s of a
-        /// TRELLIS.2 flow, on tokens (B, N, D).
+        /// TRELLIS.2 flow, on tokens (B, N, D), and the final LayerNorm (no affine parameters) of the flow.
         /// </summary>
+        /// <remarks>
+        /// The output of each sublayer waits, before its bias and gate, until the norm of the next sublayer, which
+        /// adds it to the residual stream in the same layer (<see cref="Fused.GatedAddLayerNorm"/>). The queries and
+        /// keys of the self attention get RoPE and their transpose in one layer
+        /// (<see cref="Attention.ApplyRotaryPosEmb"/>).
+        /// </remarks>
         private static FunctionalTensor Blocks(GgufWeights w, TowerConfig config, FunctionalTensor h, FunctionalTensor t,
             FunctionalTensor cond, FunctionalTensor cos, FunctionalTensor sin) {
             int d = config.ModelChannels, heads = config.Heads, headDim = config.HeadDim;
@@ -243,9 +248,25 @@ namespace Doji.AI.Blip3D {
             var ones = Ones(d);
             var zeros = Zeros(d);
             var headOnes = Ones(headDim);
-            FunctionalTensor Norm(FunctionalTensor x) => F.LayerNorm(x, ones, zeros, BlockEps);
             // MultiHeadRMSNorm: F.normalize(x) * gamma * sqrt(head size), which is RMSNorm with gamma.
             FunctionalTensor HeadNorm(FunctionalTensor x, string name) => F.RMSNorm(x, headOnes, 1e-12f) * w.Weight(name);
+
+            // The output of the last sublayer before its bias and gate, which the next norm adds to h.
+            FunctionalTensor pending = null, pendingBias = null, pendingGate = null;
+            FunctionalTensor AddAndNorm(FunctionalTensor normScale, FunctionalTensor normShift, float eps) {
+                if (pending == null) {
+                    return F.LayerNorm(h, ones, zeros, eps) * normScale + normShift;
+                }
+                var (sum, normed) = Fused.GatedAddLayerNorm(pending, h, pendingGate, pendingBias, normScale, normShift, eps);
+                h = sum;
+                pending = null;
+                return normed;
+            }
+            void Pend(FunctionalTensor x, string linear, FunctionalTensor gate) {
+                pending = w.MatMul(x, linear + ".weight");
+                pendingBias = w.Weight(linear + ".bias");
+                pendingGate = gate;
+            }
 
             for (int b = 0; b < config.Blocks; b++) {
                 string p = $"flow.blocks.{b}.";
@@ -253,28 +274,29 @@ namespace Doji.AI.Blip3D {
                 FunctionalTensor Chunk(int i) => m[.., .., (i * d)..((i + 1) * d)];
 
                 // Self attention with QK RMSNorm and RoPE.
-                var n = Norm(h) * (Chunk(1) + 1f) + Chunk(0);
+                var n = AddAndNorm(Chunk(1) + 1f, Chunk(0), BlockEps);
                 var qkv = Linear(w, n, p + "self_attn.to_qkv").Reshape(new[] { 0, 0, 3, heads, headDim });
-                var q = ApplyRope(HeadNorm(qkv[.., .., 0], p + "self_attn.q_rms_norm.gamma"), cos, sin, headDim);
-                var k = ApplyRope(HeadNorm(qkv[.., .., 1], p + "self_attn.k_rms_norm.gamma"), cos, sin, headDim);
+                var q = Attention.ApplyRotaryPosEmb(HeadNorm(qkv[.., .., 0], p + "self_attn.q_rms_norm.gamma"), cos, sin, interleaved: true);
+                var k = Attention.ApplyRotaryPosEmb(HeadNorm(qkv[.., .., 1], p + "self_attn.k_rms_norm.gamma"), cos, sin, interleaved: true);
                 var v = qkv[.., .., 2];
-                var o = Attention.ScaledDotProductAttention(q.Transpose(1, 2), k.Transpose(1, 2), v.Transpose(1, 2), null, scale, mergeHeads: true);
-                h += Linear(w, o, p + "self_attn.to_out") * Chunk(2);
+                var o = Attention.ScaledDotProductAttention(q, k, v.Transpose(1, 2), null, scale, mergeHeads: true);
+                Pend(o, p + "self_attn.to_out", Chunk(2));
 
                 // Cross attention to the conditioning, with QK RMSNorm, no modulation.
-                n = F.LayerNorm(h, w.Weight(p + "norm2.weight"), w.Weight(p + "norm2.bias"), BlockEps);
+                n = AddAndNorm(w.Weight(p + "norm2.weight"), w.Weight(p + "norm2.bias"), BlockEps);
                 q = HeadNorm(Linear(w, n, p + "cross_attn.to_q").Reshape(new[] { 0, 0, heads, headDim }), p + "cross_attn.q_rms_norm.gamma");
                 var kv = Linear(w, cond, p + "cross_attn.to_kv").Reshape(new[] { 0, -1, 2, heads, headDim });
                 k = HeadNorm(kv[.., .., 0], p + "cross_attn.k_rms_norm.gamma");
                 v = kv[.., .., 1];
                 o = Attention.ScaledDotProductAttention(q.Transpose(1, 2), k.Transpose(1, 2), v.Transpose(1, 2), null, scale, mergeHeads: true);
-                h += Linear(w, o, p + "cross_attn.to_out");
+                Pend(o, p + "cross_attn.to_out", ones);
 
                 // Feedforward.
-                n = Norm(h) * (Chunk(4) + 1f) + Chunk(3);
-                h += Linear(w, LinearGelu(w, n, p + "mlp.mlp.0"), p + "mlp.mlp.2") * Chunk(5);
+                n = AddAndNorm(Chunk(4) + 1f, Chunk(3), BlockEps);
+                Pend(LinearGelu(w, n, p + "mlp.mlp.0"), p + "mlp.mlp.2", Chunk(5));
             }
-            return h;
+            // The final norm of the flow, with torch's default epsilon.
+            return AddAndNorm(ones, zeros, TorchEps);
         }
 
         /// <summary>The (i, j, k) of each cell of an r³ grid in row-major order, as a meshgrid with indexing='ij'.</summary>
@@ -296,7 +318,8 @@ namespace Doji.AI.Blip3D {
         /// <summary>
         /// TRELLIS.2's <c>RotaryPositionEmbedder</c> with 3 axes: head size / 2 / 3 frequencies 10000^(-f / that) per
         /// axis, axis after axis, then pairs with phase 0 up to head size / 2. Returns cos and sin of each pair, each
-        /// repeated for both values of the pair: (tokens, 1, head size), for queries (B, tokens, heads, head size).
+        /// repeated for both values of the pair: (tokens, head size), as <see cref="Attention.ApplyRotaryPosEmb"/>
+        /// takes them with neighbor pairs.
         /// </summary>
         internal static (FunctionalTensor cos, FunctionalTensor sin) Rope(float[] coords, int headDim) {
             int tokens = coords.Length / 3, pairs = headDim / 2, perAxis = pairs / 3;
@@ -316,19 +339,8 @@ namespace Doji.AI.Blip3D {
                     sin[n * headDim + 2 * p] = sin[n * headDim + 2 * p + 1] = s;
                 }
             }
-            var shape = new TensorShape(tokens, 1, headDim);
+            var shape = new TensorShape(tokens, headDim);
             return (F.Constant(new Tensor<float>(shape, cos)), F.Constant(new Tensor<float>(shape, sin)));
-        }
-
-        /// <summary>
-        /// The rotation of TRELLIS.2's <c>apply_rotary_embedding</c>: each pair (x0, x1) as a complex number times the
-        /// phase, so (x0 cos - x1 sin, x0 sin + x1 cos).
-        /// </summary>
-        private static FunctionalTensor ApplyRope(FunctionalTensor x, FunctionalTensor cos, FunctionalTensor sin, int headDim) {
-            // x is (B, tokens, heads, head size).
-            var pair = x.Reshape(new[] { 0, 0, 0, headDim / 2, 2 });
-            var turned = F.Concat(new[] { -pair[.., .., .., .., 1..], pair[.., .., .., .., ..1] }, -1).Reshape(new[] { 0, 0, 0, headDim });
-            return x * cos + turned * sin;
         }
 
         #endregion

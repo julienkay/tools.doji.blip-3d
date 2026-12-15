@@ -17,6 +17,9 @@ namespace Doji.AI.Blip3D {
             Config = config;
         }
 
+        /// <summary>Reshapes move their buffer instead of copying it, where they are its last reader.</summary>
+        protected override ModelOptimizations Optimizations => new ModelOptimizations { ZeroCopyReshape = true };
+
         /// <param name="x">The latent, (1, channels, r, r, r).</param>
         /// <param name="timestep">The time of the flow times 1000, (1).</param>
         /// <param name="cond">The conditioning tokens, (B, tokens, channels). With the CFG pair (B = 2), the output
