@@ -1,8 +1,12 @@
 """
 A tiny GGUF file and reference data for the shape decoder tests of tools.doji.blip-3d (TinyShapeDecoderTest.cs).
 
-  tiny_trellis2_shape_dec.gguf   a tiny random TRELLIS.2 FlexiDualGridVaeDecoder with the tensor names of
-                                 shape_dec_next_dc_f16c32_fp16, and random latent statistics (latent_mean, latent_std)
+  tiny_trellis2_shape_dec.gguf       a tiny random TRELLIS.2 FlexiDualGridVaeDecoder with the tensor names of
+                                     shape_dec_next_dc_f16c32_fp16, and random latent statistics (latent_mean,
+                                     latent_std), all float32
+  tiny_trellis2_shape_dec_f16.gguf   the same with the matrices and convolutions in float16, as the real checkpoint
+
+The matrices and convolutions hold float16 values, so both files hold the same numbers and share the references.
 
 The references come from the upstream code (tools/upstream.py): the SparseUnetVaeDecoder of TRELLIS.2 on a blob of
 voxels, with its predicted subdivisions, and o_voxel's flexible_dual_grid_to_mesh on its output. The sparse convolutions
@@ -27,6 +31,7 @@ os.environ["SPARSE_CONV_BACKEND"] = "flex_gemm"
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import make_tiny_ss as ss  # noqa: E402
+from convert_ss_decoder import to_gguf  # noqa: E402
 from make_tiny_ss import gguf, upstream  # noqa: E402
 
 # The tiny decoder: 4 levels as the 5 of the real one ([1024, 512, 256, 128, 64], blocks [4, 16, 8, 4, 0]), on a
@@ -139,6 +144,10 @@ def main():
         for name, p in decoder.named_parameters():
             if ".to_subdiv." in name:
                 p.mul_(SUBDIV_SCALE)
+        # Values that float16 holds, for the float16 file.
+        for p in decoder.parameters():
+            if p.ndim >= 2:
+                p.copy_(p.half().float())
     decoder.requires_grad_(False)
     channels = DECODER["latent_channels"]
     mean = 0.5 * torch.randn(channels, generator=generator)
@@ -152,6 +161,8 @@ def main():
     print("tiny_trellis2_shape_dec")
     gguf.write_gguf(os.path.join(out, "tiny_trellis2_shape_dec.gguf"), metadata,
                     {k: tensors[k] for k in sorted(tensors)})
+    half = to_gguf({k: v.astype(np.float16) if v.ndim >= 2 else v for k, v in tensors.items()})
+    gguf.write_gguf(os.path.join(out, "tiny_trellis2_shape_dec_f16.gguf"), metadata, half)
 
     grid = blob(generator, LATENT_RESOLUTION)
     n = grid.shape[0]

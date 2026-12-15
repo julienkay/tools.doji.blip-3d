@@ -9,17 +9,19 @@ namespace Doji.AI.Blip3D.Tests {
     /// <summary>
     /// The shape decoder against the upstream code: a tiny random TRELLIS.2 <c>SparseUnetVaeDecoder</c> with 4 levels in
     /// a GGUF file, its subdivisions and output for a random latent on a blob of voxels, and o_voxel's
-    /// <c>flexible_dual_grid_to_mesh</c> of that output. tools/tiny_pipelines/make_tiny_shape_dec.py writes the file and
-    /// the data.
+    /// <c>flexible_dual_grid_to_mesh</c> of that output. tools/tiny_pipelines/make_tiny_shape_dec.py writes the files and
+    /// the data. The float32 file runs the float convolution; the float16 file, which holds the same values, the
+    /// convolution that reads packed float16 weights.
     /// </summary>
     public class TinyShapeDecoderTest {
 
         private static readonly BackendType[] Backends = { BackendType.GPUCompute, BackendType.CPU };
         private const int LatentResolution = 8, Resolution = 64, Channels = 8;
         private const string File = "tiny_trellis2_shape_dec.gguf";
+        private static readonly string[] Files = { File, "tiny_trellis2_shape_dec_f16.gguf" };
 
-        private static ShapeDecoder Open(BackendType backend) =>
-            ShapeDecoder.FromSingleFile(TinyModels.SparseStructure, File, backend);
+        private static ShapeDecoder Open(BackendType backend, string file = File) =>
+            ShapeDecoder.FromSingleFile(TinyModels.SparseStructure, file, backend);
 
         /// <summary>The voxels of the reference, which are in the order of argwhere, as a <see cref="VoxelGrid"/> keeps them.</summary>
         private static VoxelGrid Voxels() {
@@ -58,8 +60,8 @@ namespace Doji.AI.Blip3D.Tests {
         }
 
         [Test]
-        public void Decode_MatchesTrellis2([ValueSource(nameof(Backends))] BackendType backend) {
-            using var decoder = Open(backend);
+        public void Decode_MatchesTrellis2([ValueSource(nameof(Backends))] BackendType backend, [ValueSource(nameof(Files))] string file) {
+            using var decoder = Open(backend, file);
             using var latent = TestUtils.LoadTensor("tiny_shape_dec_latent", new TensorShape(1, Voxels().Count, Channels));
             var counts = new List<int>();
             var output = decoder.DecodeAsync(latent, Voxels(), sync: true, subdivisions: counts).Result;

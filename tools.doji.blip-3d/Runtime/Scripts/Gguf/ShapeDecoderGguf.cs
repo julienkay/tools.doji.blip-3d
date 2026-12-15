@@ -154,11 +154,19 @@ namespace Doji.AI.Blip3D {
             return Linear(w, h * F.Sigmoid(h), p + "mlp.2") + x;
         }
 
-        /// <summary>A submanifold 3 x 3 x 3 convolution with the (Co, 3, 3, 3, Ci) weight of flex_gemm.</summary>
+        /// <summary>
+        /// A submanifold 3 x 3 x 3 convolution with the (Co, 3, 3, 3, Ci) weight of flex_gemm. A float16 or Q8_0 weight
+        /// stays packed on the GPU and the convolution reads it as it is; other types load as float32.
+        /// </summary>
         private static FunctionalTensor Conv(GgufWeights w, FunctionalTensor x, FunctionalTensor neighbors, string name) {
             var shape = w.Shape(name + ".weight");
             int co = shape[0], ci = shape[^1];
-            return SparseConv.Submanifold3x3x3(x, neighbors, w.Weight(name + ".weight", co, 27 * ci), w.Weight(name + ".bias"));
+            var bias = w.Weight(name + ".bias");
+            var packed = w.PackedWeight(name + ".weight", out var format, BlockQuantFormat.F16, BlockQuantFormat.Q8_0);
+            if (packed != null && SparseConv.Supports(format, ci)) {
+                return SparseConv.Submanifold3x3x3(x, neighbors, packed, format, co, bias);
+            }
+            return SparseConv.Submanifold3x3x3(x, neighbors, w.Weight(name + ".weight", co, 27 * ci), bias);
         }
 
         private static FunctionalTensor Linear(GgufWeights w, FunctionalTensor x, string name) =>

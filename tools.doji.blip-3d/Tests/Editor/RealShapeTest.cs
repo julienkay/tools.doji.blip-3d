@@ -59,23 +59,26 @@ namespace Doji.AI.Blip3D.Tests {
                 Assert.That(std, Is.InRange(0.2, 5.0));
 
                 shape.Unload();
-                DecodeShape(latent, voxels, "shape_" + Caption.Replace(' ', '_'));
+                var f16 = DecodeShape(latent, voxels, "shape_" + Caption.Replace(' ', '_'), "trellis2_shape_dec_f16.gguf");
+                var q8 = DecodeShape(latent, voxels, "shape_" + Caption.Replace(' ', '_') + "_q8_0", "trellis2_shape_dec_q8_0.gguf");
+                if (f16 != null && q8 != null) {
+                    CompareDecoders(f16, q8);
+                }
             } finally {
                 owned.ForEach(o => o.Dispose());
             }
         }
 
-        private const string ShapeDecoderFile = "trellis2_shape_dec_f16.gguf";
-
         /// <summary>
-        /// Decodes the shape latent with the converted TRELLIS.2 decoder (tools/convert_shape_decoder.py), if it is
-        /// there, and writes the mesh to .cache/real as a Wavefront OBJ file and a PNG picture.
+        /// Decodes the shape latent with a converted TRELLIS.2 decoder (tools/convert_shape_decoder.py), if it is
+        /// there, and writes the mesh to .cache/real as a Wavefront OBJ file and a PNG picture. Returns the decoder's
+        /// output, or null without the file.
         /// </summary>
-        private static void DecodeShape(Tensor<float> latent, VoxelGrid voxels, string file) {
-            string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", ShapeDecoderFile);
+        private static ShapeVoxels DecodeShape(Tensor<float> latent, VoxelGrid voxels, string file, string decoderFile) {
+            string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", decoderFile);
             if (!System.IO.File.Exists(path)) {
                 Debug.Log($"{path} is missing: not decoded. Run tools/convert_shape_decoder.py.");
-                return;
+                return null;
             }
             using var decoder = ShapeDecoder.FromGguf(path, Backend);
             var counts = new List<int>();
@@ -84,7 +87,7 @@ namespace Doji.AI.Blip3D.Tests {
             long decode = watch.ElapsedMilliseconds;
             watch.Restart();
             var (vertices, triangles) = FlexibleDualGrid.Extract(output);
-            Debug.Log($"{file}: decoded {voxels.Count} -> {string.Join(" -> ", counts)} voxels in {decode} ms (with the upload), " +
+            Debug.Log($"{decoderFile}: decoded {voxels.Count} -> {string.Join(" -> ", counts)} voxels in {decode} ms (with the upload), " +
                       $"mesh of {triangles.Length / 3} triangles in {watch.ElapsedMilliseconds} ms");
             Assert.That(output.Features.All(float.IsFinite));
             Assert.That(triangles.Length, Is.GreaterThan(0));
@@ -95,6 +98,45 @@ namespace Doji.AI.Blip3D.Tests {
             MeshPreview.Render(mesh, System.IO.Path.ChangeExtension(obj, ".png"));
             UnityEngine.Object.DestroyImmediate(mesh);
             Debug.Log($"Wrote {obj}");
+            return output;
         }
+
+        /// <summary>
+        /// The Q8_0 decoder against the float16 one, in what the mesh uses: nearly the same voxels (a subdivision logit
+        /// near 0 can flip), nearly the same intersected edges (the sign of outputs 3 to 5), and dual vertices that
+        /// move by a small part of a voxel (2 sigmoid(h) - 0.5 of outputs 0 to 2).
+        /// </summary>
+        private static void CompareDecoders(ShapeVoxels f16, ShapeVoxels q8) {
+            var index = new Dictionary<(int, int, int), int>(f16.Count);
+            for (int n = 0; n < f16.Count; n++) {
+                index[(f16.Coords[3 * n], f16.Coords[3 * n + 1], f16.Coords[3 * n + 2])] = n;
+            }
+            int shared = 0, edges = 0, sameEdges = 0;
+            double shift = 0, maxShift = 0;
+            int c = f16.Channels;
+            for (int n = 0; n < q8.Count; n++) {
+                if (!index.TryGetValue((q8.Coords[3 * n], q8.Coords[3 * n + 1], q8.Coords[3 * n + 2]), out int m)) {
+                    continue;
+                }
+                shared++;
+                for (int i = 0; i < 3; i++) {
+                    double d = System.Math.Abs(2 * Sigmoid(q8.Features[n * c + i]) - 2 * Sigmoid(f16.Features[m * c + i]));
+                    shift += d;
+                    maxShift = System.Math.Max(maxShift, d);
+                    edges++;
+                    if (q8.Features[n * c + 3 + i] > 0 == f16.Features[m * c + 3 + i] > 0) {
+                        sameEdges++;
+                    }
+                }
+            }
+            double meanShift = shift / System.Math.Max(1, edges), agreement = (double)sameEdges / System.Math.Max(1, edges);
+            Debug.Log($"Q8_0 against float16: {q8.Count} and {f16.Count} voxels, {shared} shared; intersected edges agree {agreement:P2}; " +
+                $"dual vertices move {meanShift:G3} voxel on average, {maxShift:G3} at most");
+            Assert.That(shared, Is.GreaterThan(0.98 * System.Math.Max(f16.Count, q8.Count)));
+            Assert.That(agreement, Is.GreaterThan(0.98));
+            Assert.That(meanShift, Is.LessThan(0.05));
+        }
+
+        private static double Sigmoid(float x) => 1 / (1 + System.Math.Exp(-x));
     }
 }
