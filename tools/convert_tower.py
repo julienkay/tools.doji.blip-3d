@@ -14,9 +14,12 @@ import argparse
 import json
 import os
 import struct
+import sys
 import time
 
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also under python -I
 
 import gguf_writer
 import kquants

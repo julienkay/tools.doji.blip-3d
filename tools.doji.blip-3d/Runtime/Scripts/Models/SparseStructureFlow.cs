@@ -29,5 +29,14 @@ namespace Doji.AI.Blip3D {
             await RunAsync(sync);
             return Worker.PeekOutput("velocity") as Tensor<float>;
         }
+
+        /// <summary>Times each layer type of one run on these inputs (see <see cref="ModelRunner.ProfileLayers"/>).</summary>
+        internal System.Collections.Generic.List<(string Layer, double Milliseconds, int Count)> Profile(
+            Tensor<float> x, Tensor<float> timestep, Tensor<float> cond) {
+            SetInput("x", x);
+            SetInput("t", timestep);
+            SetInput("cond", cond);
+            return ProfileLayers();
+        }
     }
 }

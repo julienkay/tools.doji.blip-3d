@@ -14,7 +14,10 @@ import struct
 import sys
 
 from huggingface_hub import hf_hub_url
+
 from huggingface_hub.utils import build_hf_headers, get_session
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also under python -I
 
 import upstream
 

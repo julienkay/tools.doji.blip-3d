@@ -12,7 +12,7 @@ LOG="$PROJECT/Logs/tests-$TS.log"
 XML="$PROJECT/Logs/tests-$TS.xml"
 mkdir -p "$PROJECT/Logs"
 "$UNITY" -batchmode -projectPath "$PROJECT" -runTests -testPlatform EditMode -testFilter "$FILTER" \
-  -testResults "$XML" -logFile "$LOG" > /dev/null 2>&1
+  -testResults "$XML" -logFile "$LOG" ${UNITY_ARGS:-} > /dev/null 2>&1
 CODE=$?
 echo "exit $CODE log $LOG"
 if [ ! -f "$XML" ]; then

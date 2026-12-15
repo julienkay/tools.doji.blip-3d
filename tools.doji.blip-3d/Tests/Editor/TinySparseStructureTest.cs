@@ -22,6 +22,21 @@ namespace Doji.AI.Blip3D.Tests {
             new object[] { "tiny_blip3d_ss_q8_0.gguf", "tiny_ss_q8_0" },
         };
 
+        private bool _integerDotProducts;
+
+        /// <summary>
+        /// The references use float products. The integer kernels (Direct3D 12 and Vulkan) quantize the input of the
+        /// matmuls to int8, which moves the output past the tolerance, so these tests use the float kernels.
+        /// </summary>
+        [SetUp]
+        public void SetUp() {
+            _integerDotProducts = BlockQuant.IntegerDotProducts;
+            BlockQuant.IntegerDotProducts = false;
+        }
+
+        [TearDown]
+        public void TearDown() => BlockQuant.IntegerDotProducts = _integerDotProducts;
+
         private static Tower Open(string file) => Tower.FromSingleFile(TinyModels.SparseStructure, file, Backend);
 
         [Test]
