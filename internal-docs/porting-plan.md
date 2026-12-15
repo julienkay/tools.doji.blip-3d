@@ -28,7 +28,7 @@ Clones of the two repositories are in `.cache/src` (ignored by git).
 | Shape decoder | TRELLIS.2 FlexiDualGrid sparse U-Net VAE decoder, ConvNeXt blocks, 4 channel-to-spatial upsamplings, 32³ -> 512³ | 0.47B | grows to the surface voxels at 512³ | New: sparse submanifold Conv3d and subdivision |
 | Texture decoder | Same family, guided by the shape decoder's subdivisions | similar | same | Same layers |
 | Mesh extraction | `o_voxel.convert.flexible_dual_grid_to_mesh` | - | - | C# with Burst |
-| Texture bake and GLB | `o_voxel.postprocess.to_glb` (decimate, remesh, UV unwrap, bake) | - | - | Later: a Unity Mesh with vertex attributes first, baking after |
+| Texture bake and GLB | `o_voxel.postprocess.to_glb` (decimate, remesh, UV unwrap, bake) | glTFast `GltfWriter` | - | GLB with vertex colors done (`GlbExport`); decimation and baking later |
 
 Sampler: rectified flow Euler, `t' = r t / (1 + (r - 1) t)`, CFG inside an interval with rescale (`blip3d/infer/schedule.py`). Presets in `blip3d/infer/presets.py`: 24 steps per stage for image and text input.
 
@@ -79,6 +79,7 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
 7. Conditioning: DINOv3 (image input), then Qwen3-VL (text and image input). Until then, fixtures of the conditioning tokens drive the flows.
    Text input is done: `QwenEncoder` runs the language model of `Qwen/Qwen3-VL-2B-Instruct-GGUF` (Q4_K_M by default) through `LlamaGguf.HiddenStates` of tools.doji.transformers, with blip3d's prompt templates, chat text and structural-token filter. `QwenEncoderTokensTest` checks the token ids and the kept tokens against blip3d with the processor of Qwen3-VL-2B-Instruct (tools/make_qwen_tokens.py). The layers themselves are checked against transformers by the FLUX.3 tests of tools.doji.diffusers. "a red chair" through the encoder, the SS tower and its decoder gives a chair (`RealQwenEncoderTest`). Image input still needs the vision tower of Qwen3-VL and DINOv3.
 8. Texture baking and GLB export, the 1024³ cascade, Samples, docs.
+   GLB export done, without baking. `GlbExport` writes the mesh of `FlexibleDualGrid.ToMesh` with glTFast (com.unity.cloud.gltfast): base color and alpha as `COLOR_0`, the mean metallic and roughness as material factors, and opaque and blended faces split as blip3d's `_export_glb_split` does. Both materials are double-sided, because the mesh has holes. `ToMesh` now gives Unity's axes, (x, y, z) of TRELLIS as (-x, z, -y) (`Axes`), which glTFast writes as TRELLIS.2's GLB axes (x, z, -y); `VoxelGrid.ToMesh` uses the same map. The quads of the flexible dual grid have no consistent winding, so `FlexibleDualGrid.Orient` turns the faces of each connected part to one winding facing out, as trimesh's `fix_normals`. The axis map is a mirror, so `ToMesh` then reverses the corners of each triangle for Unity's front side, as `VoxelGrid.ToMesh` does. Still to do: decimation, UV unwrap and texture baking (metallic and roughness per texel), hole filling.
 
 ## Licenses
 

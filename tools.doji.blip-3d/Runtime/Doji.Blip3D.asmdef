@@ -6,7 +6,10 @@
         "Doji.Gguf",
         "Doji.Transformers",
         "Doji.ModelHub",
-        "Doji.Downloads"
+        "Doji.Downloads",
+        "glTFast",
+        "glTFast.Export",
+        "Unity.Mathematics"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

@@ -8,11 +8,13 @@ namespace Doji.AI.Blip3D.Tests {
 
         /// <summary>
         /// Renders <paramref name="mesh"/> (in a unit cube around the origin) from the front, 30 degrees above, with
-        /// each triangle shaded by its normal against a light from the upper left, to <paramref name="path"/>.
+        /// each triangle shaded by its normal against a light from the upper left, to <paramref name="path"/>. Back
+        /// faces are culled, so a triangle wound the wrong way is missing.
         /// </summary>
         public static void Render(Mesh source, string path, int size = 768) {
-            // A copy with the shading in the vertex colors, which Sprites/Default draws without any lights. A mesh with
-            // vertex colors (the base color of the texture decoder) keeps them under the shading.
+            // A copy with the shading in the vertex colors, which MeshPreview.shader draws without any lights, with
+            // depth and back faces culled. A mesh with vertex colors (the base color of the texture decoder) keeps them
+            // under the shading.
             var mesh = Object.Instantiate(source);
             var normals = mesh.normals;
             var albedo = source.colors;
@@ -26,7 +28,7 @@ namespace Doji.AI.Blip3D.Tests {
             }
             mesh.colors = colors;
 
-            var material = new Material(Shader.Find("Sprites/Default"));
+            var material = new Material(Shader.Find("Hidden/Doji/Blip3D/MeshPreview"));
             var target = new RenderTexture(size, size, 24) { antiAliasing = 4 };
             var cameraObject = new GameObject("Preview camera") { hideFlags = HideFlags.HideAndDontSave };
             var meshObject = new GameObject("Preview mesh") { hideFlags = HideFlags.HideAndDontSave };

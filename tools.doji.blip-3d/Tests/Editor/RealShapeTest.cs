@@ -1,8 +1,10 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using NUnit.Framework;
 using Unity.InferenceEngine;
+using UnityEngine.TestTools;
 using Debug = UnityEngine.Debug;
 
 namespace Doji.AI.Blip3D.Tests {
@@ -21,8 +23,22 @@ namespace Doji.AI.Blip3D.Tests {
         private static Tower OpenShape(string file) =>
             Tower.FromGguf(CacheFiles.Path("gguf", file, "tools/fetch_tower.py shape, then tools/convert_tower.py shape --type <type>"), Backend);
 
-        [TestCase("blip3d_shape_q4_k.gguf")]
-        public void Caption_GivesAShapeLatent(string file) {
+        /// <summary>
+        /// The whole text-to-3D cascade on the caption. Saves the decoded voxels for <see cref="RealMeshTest"/>, then
+        /// writes its mesh and GLB file to .cache/real.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator Caption_GivesAShapeLatent([Values("blip3d_shape_q4_k.gguf")] string file) {
+            var (shape, texture) = Generate(file);
+            if (shape == null) {
+                yield break;
+            }
+            VoxelCache.Save(RealMeshTest.VoxelsPath, shape, texture);
+            yield return RealMeshTest.Write(shape, texture);
+        }
+
+        /// <summary>The cascade: the decoded shape, and its texture when the texture files are there.</summary>
+        private static (ShapeVoxels shape, TextureVoxels texture) Generate(string file) {
             var owned = new List<Tensor>();
             try {
                 using var shape = OpenShape(file);
@@ -65,9 +81,7 @@ namespace Doji.AI.Blip3D.Tests {
                 if (f16 != null && q8 != null) {
                     CompareDecoders(f16, q8);
                 }
-                if (f16 != null) {
-                    Texture(record, voxels, latent, f16, owned);
-                }
+                return (f16, f16 != null ? Texture(record, voxels, latent, f16, owned) : null);
             } finally {
                 owned.ForEach(o => o.Dispose());
             }
@@ -80,14 +94,14 @@ namespace Doji.AI.Blip3D.Tests {
         /// the text preset, then the texture decoder (tools/convert_shape_decoder.py --decoder tex) gives the attributes
         /// of the voxels of <paramref name="shape"/>, in float16 and in Q8_0. Writes the colored mesh to .cache/real.
         /// </summary>
-        private static void Texture(ConditionRecord record, VoxelGrid voxels, Tensor<float> shapeLatent, ShapeVoxels shape, List<Tensor> owned) {
+        private static TextureVoxels Texture(ConditionRecord record, VoxelGrid voxels, Tensor<float> shapeLatent, ShapeVoxels shape, List<Tensor> owned) {
             string towerPath = System.IO.Path.Combine(CacheFiles.Root, "gguf", TextureTowerFile);
             string f16Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_f16.gguf");
             string q8Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_q8_0.gguf");
             if (!System.IO.File.Exists(towerPath) || !System.IO.File.Exists(f16Path)) {
                 Debug.Log($"{towerPath} or {f16Path} is missing: no texture. Run tools/fetch_tower.py tex, tools/convert_tower.py tex " +
                           "and tools/convert_shape_decoder.py --decoder tex.");
-                return;
+                return null;
             }
             Tensor<float> latent;
             using (var tower = Tower.FromGguf(towerPath, Backend)) {
@@ -137,12 +151,7 @@ namespace Doji.AI.Blip3D.Tests {
                 Assert.That(sum / q8.Features.Length, Is.LessThan(0.02));
             }
 
-            var mesh = FlexibleDualGrid.ToMesh(shape, texture);
-            string obj = System.IO.Path.Combine(CacheFiles.Root, "real", "shape_" + Caption.Replace(' ', '_') + "_textured_mesh.obj");
-            ObjFile.Write(obj, mesh);
-            MeshPreview.Render(mesh, System.IO.Path.ChangeExtension(obj, ".png"));
-            UnityEngine.Object.DestroyImmediate(mesh);
-            Debug.Log($"Wrote {obj}");
+            return texture;
         }
 
         /// <summary>

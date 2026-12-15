@@ -5,7 +5,9 @@
         "GUID:7193ce2a529a4c6b9b0aaa440d6ac66f",
         "Unity.InferenceEngine",
         "Doji.Gguf",
-        "Doji.Transformers"
+        "Doji.Transformers",
+        "glTFast",
+        "glTFast.Export"
     ],
     "optionalUnityReferences": [
         "TestAssemblies"

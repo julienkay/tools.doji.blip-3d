@@ -12,7 +12,7 @@ namespace Doji.AI.Blip3D {
     /// <remarks>
     /// A cell is (i, j, k), the indices of the axes 2, 3 and 4 of the decoder's output (1, 1, r, r, r), in the order of
     /// <c>torch.argwhere</c>. TRELLIS works with z up: i is x, j is y and k is z. <see cref="ToMesh"/> turns that into
-    /// Unity's left-handed y up, with x = i, y = k and z = j.
+    /// Unity's left-handed y up, with x = -i, y = k and z = -j (see <see cref="Axes"/>).
     /// </remarks>
     public sealed class VoxelGrid {
 
@@ -76,19 +76,19 @@ namespace Doji.AI.Blip3D {
             var normals = new List<Vector3>();
             var indices = new List<int>();
             float scale = size / Resolution, half = size / 2;
-            Vector3 ToUnity(Vector3 grid) => new Vector3(grid.x * scale - half, grid.z * scale - half, grid.y * scale - half);
+            Vector3 ToUnity(Vector3 grid) => Axes.FromTrellis(grid * scale - new Vector3(half, half, half));
             foreach (var cell in _cells) {
                 foreach (var (normal, corners) in Faces) {
                     if (IsOccupied(cell.x + normal.x, cell.y + normal.y, cell.z + normal.z)) {
                         continue;
                     }
                     int start = vertices.Count;
-                    var n = ToUnity(normal) + new Vector3(half, half, half);
+                    var n = Axes.FromTrellis(normal);
                     foreach (var corner in corners) {
                         vertices.Add(ToUnity(cell + corner));
                         normals.Add(n.normalized);
                     }
-                    // Swapping y and z mirrors the grid: in Unity space, cross(b - a, c - a) of the corners in their
+                    // The axes of Unity mirror the grid: in Unity space, cross(b - a, c - a) of the corners in their
                     // order points inward. Unity's front face has that cross product toward the viewer, so the
                     // triangles take the corners in reverse.
                     indices.Add(start);

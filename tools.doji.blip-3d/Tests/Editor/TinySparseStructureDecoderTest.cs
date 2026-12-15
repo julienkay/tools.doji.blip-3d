@@ -77,9 +77,9 @@ namespace Doji.AI.Blip3D.Tests {
                 var front = Vector3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]);
                 Assert.That(Vector3.Dot(front, normals[t[i]]), Is.GreaterThan(0), $"triangle {i / 3} faces in");
             }
-            // k is Unity's y: the cells stack up, from -1 to 1 in a cube of side 2.
-            Assert.That(mesh.bounds.min, Is.EqualTo(new Vector3(-1, -1, -1)));
-            Assert.That(mesh.bounds.max, Is.EqualTo(new Vector3(0, 1, 0)));
+            // k is Unity's y: the cells stack up, from -1 to 1 in a cube of side 2. i and j are -x and -z.
+            Assert.That(mesh.bounds.min, Is.EqualTo(new Vector3(0, -1, 0)));
+            Assert.That(mesh.bounds.max, Is.EqualTo(new Vector3(1, 1, 1)));
         }
     }
 }
