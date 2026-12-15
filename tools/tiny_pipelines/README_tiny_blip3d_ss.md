@@ -20,6 +20,9 @@ files of `julienkay/BLIP-3D-gguf`.
 - `tiny_trellis_ss_dec.gguf`: a tiny random TRELLIS `SparseStructureDecoder` (channels 32, 16, 8), the decoder
   that turns the sparse structure latent into an occupancy grid, with the convolutions of the blocks in float16 as
   in `ss_dec_conv3d_16l8_fp16` of `microsoft/TRELLIS-image-large`.
+- `tiny_trellis2_shape_dec.gguf`: a tiny random TRELLIS.2 shape decoder (a `SparseUnetVaeDecoder` of 4 levels, channels
+  32, 16, 16, 8), with the tensor names of `shape_dec_next_dc_f16c32_fp16` of `microsoft/TRELLIS.2-4B` and random
+  latent statistics (`latent_mean`, `latent_std`).
 
 The tests of [tools.doji.blip-3d](https://github.com/julienkay/tools.doji.blip-3d) use them.
-`tools/tiny_pipelines/make_tiny_ss.py`, `make_tiny_shape.py` and `make_tiny_ss_dec.py` in that repository make them.
+`tools/tiny_pipelines/make_tiny_ss.py`, `make_tiny_shape.py`, `make_tiny_ss_dec.py` and `make_tiny_shape_dec.py` in that repository make them.

@@ -8,7 +8,8 @@ from huggingface_hub import HfApi
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = "doji-tech/tiny-blip3d-ss-gguf"
-FILES = ["tiny_blip3d_ss.gguf", "tiny_blip3d_ss_q8_0.gguf", "tiny_trellis_ss_dec.gguf", "tiny_blip3d_shape.gguf"]
+FILES = ["tiny_blip3d_ss.gguf", "tiny_blip3d_ss_q8_0.gguf", "tiny_trellis_ss_dec.gguf", "tiny_blip3d_shape.gguf",
+         "tiny_trellis2_shape_dec.gguf"]
 
 api = HfApi()
 api.create_repo(REPO, repo_type="model", exist_ok=True)

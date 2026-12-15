@@ -77,8 +77,8 @@ namespace Doji.AI.Blip3D.Tests {
 
     /// <summary>
     /// The tiny random test models: doji-tech/tiny-blip3d-ss-gguf, declared in the companion project's
-    /// model-hub-manifest.json. tools/tiny_pipelines/make_tiny_ss.py, make_tiny_shape.py and make_tiny_ss_dec.py make
-    /// them.
+    /// model-hub-manifest.json. tools/tiny_pipelines/make_tiny_ss.py, make_tiny_shape.py, make_tiny_ss_dec.py and
+    /// make_tiny_shape_dec.py make them.
     /// </summary>
     internal static class TinyModels {
 
