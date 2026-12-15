@@ -1,0 +1,109 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Doji.AI.ModelHub;
+using Doji.Downloads;
+using Doji.Gguf;
+using Unity.InferenceEngine;
+
+namespace Doji.AI.Blip3D {
+
+    /// <summary>
+    /// One stage of the BLIP-3D cascade from its GGUF file: the flow, and the connector that turns a
+    /// <see cref="ConditionRecord"/> into the flow's conditioning. blip3d's <c>Tower</c>.
+    /// </summary>
+    /// <remarks>
+    /// Nothing is on the GPU until the first run. <see cref="Unload"/> frees the GPU memory between generations, so
+    /// that the stages of the cascade take VRAM one at a time.
+    /// </remarks>
+    public sealed class Tower : IDisposable {
+
+        public TowerConfig Config { get; }
+        public Conditioning Conditioning { get; }
+
+        /// <summary>The flow of the sparse structure tower; null for the other towers.</summary>
+        public SparseStructureFlow SparseStructureFlow { get; }
+
+        private readonly FlowEulerSampler _sampler;
+
+        private Tower(GgufFile file, BackendType backend) {
+            Config = TowerGguf.Config(file);
+            Conditioning = new Conditioning(file, backend);
+            if (Config.Kind == TowerKind.SparseStructure) {
+                SparseStructureFlow = new SparseStructureFlow(file, Config, backend);
+            }
+            _sampler = new FlowEulerSampler(backend);
+        }
+
+        /// <summary>Opens the tower in the GGUF file at <paramref name="path"/>.</summary>
+        public static Tower FromGguf(string path, BackendType backend = BackendType.GPUCompute) {
+            return new Tower(GgufFile.Open(path), backend);
+        }
+
+        /// <summary>
+        /// Opens a tower from a GGUF file of a Hugging Face repository through AI Model Hub, which downloads it the
+        /// first time and when the project's manifest pins a newer revision.
+        /// </summary>
+        /// <param name="modelId">The repository, declared in a model-hub-manifest.json.</param>
+        /// <param name="ggufFile">The GGUF file in the repository.</param>
+        public static async Task<Tower> FromSingleFileAsync(string modelId, string ggufFile, BackendType backend = BackendType.GPUCompute,
+            IProgress<DownloadProgress> progress = null, CancellationToken cancellationToken = default) {
+            string path = await Hub.GetFilePathAsync(modelId, ggufFile, progress, cancellationToken);
+            return FromGguf(path, backend);
+        }
+
+        /// <summary>
+        /// Samples the sparse structure latent (1, 8, 16, 16, 16) from <paramref name="noise"/>, as blip3d's
+        /// <c>sample_ss_released</c> does: Euler steps with CFG inside the interval and the rescale with torch's
+        /// unbiased std. The unconditional pass runs in the same batch as the conditional one.
+        /// </summary>
+        /// <param name="noise">The starting latent. Not changed.</param>
+        /// <param name="callback">Called after each step with the step index and the latent, which the sampler owns.</param>
+        /// <returns>The latent at t = 0. The caller owns it.</returns>
+        public async Task<Tensor<float>> SampleSparseStructureAsync(ConditionRecord record, Tensor<float> noise, StageParams p,
+            Action<int, Tensor<float>> callback = null, bool sync = false) {
+            if (SparseStructureFlow == null) {
+                throw new InvalidOperationException($"The {Config.Kind} tower has no sparse structure flow.");
+            }
+            var (pair, conditional) = await Conditioning.ExecuteAsync(record, sync);
+            var x = noise;
+            try {
+                double[] times = p.Times();
+                using var timestep = new Tensor<float>(new TensorShape(1));
+                for (int i = 0; i < p.Steps; i++) {
+                    double t = times[i], tPrev = times[i + 1];
+                    bool guided = p.Guided(t);
+                    timestep.Upload(new[] { (float)(1000 * t) });
+                    var v = await SparseStructureFlow.ExecuteAsync(x, timestep, guided ? pair : conditional, sync);
+                    var next = _sampler.Step(x, v, t, tPrev, p, RescaleStd.Unbiased);
+                    if (x != noise) {
+                        x.Dispose();
+                    }
+                    x = next;
+                    callback?.Invoke(i, x);
+                }
+                return x;
+            } catch {
+                if (x != noise) {
+                    x.Dispose();
+                }
+                throw;
+            } finally {
+                pair.Dispose();
+                conditional.Dispose();
+            }
+        }
+
+        /// <summary>Frees the GPU memory of the tower. The next run uploads the weights again.</summary>
+        public void Unload() {
+            Conditioning.Unload();
+            SparseStructureFlow?.Unload();
+        }
+
+        public void Dispose() {
+            Conditioning.Dispose();
+            SparseStructureFlow?.Dispose();
+            _sampler.Dispose();
+        }
+    }
+}

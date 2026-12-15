@@ -1,7 +1,13 @@
 {
     "name": "Doji.Blip3D",
     "rootNamespace": "Doji.AI.Blip3D",
-    "references": [],
+    "references": [
+        "Unity.InferenceEngine",
+        "Doji.Gguf",
+        "Doji.Transformers",
+        "Doji.ModelHub",
+        "Doji.Downloads"
+    ],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs the EditMode tests of the companion project headless and prints the summary and failures.
+#   tools/run_tests.sh [test filter]   (default: Doji.AI.Blip3D.Tests)
+# Needs that no other Unity has projects/BLIP-3D open. Logs and results go to projects/BLIP-3D/Logs.
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd -W 2>/dev/null || pwd)"
+PROJECT="$ROOT/projects/BLIP-3D"
+UNITY="${UNITY_EDITOR_PATH:-G:/UnityEditor/6000.6.4f1/Editor/Unity.exe}"
+FILTER="${1:-Doji.AI.Blip3D.Tests}"
+TS=$(date +%Y%m%d-%H%M%S)
+LOG="$PROJECT/Logs/tests-$TS.log"
+XML="$PROJECT/Logs/tests-$TS.xml"
+mkdir -p "$PROJECT/Logs"
+"$UNITY" -batchmode -projectPath "$PROJECT" -runTests -testPlatform EditMode -testFilter "$FILTER" \
+  -testResults "$XML" -logFile "$LOG" > /dev/null 2>&1
+CODE=$?
+echo "exit $CODE log $LOG"
+if [ ! -f "$XML" ]; then
+  echo "no result file"
+  grep -E "error CS[0-9]+|Scripts have compiler errors|Assembly has" "$LOG" | sort -u | head -40
+  exit 1
+fi
+python -I "$ROOT/tools/test_summary.py" "$XML"

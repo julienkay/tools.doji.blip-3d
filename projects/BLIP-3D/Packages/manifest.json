@@ -1,5 +1,12 @@
 {
   "dependencies": {
+    "tools.doji.blip-3d": "file:../../../tools.doji.blip-3d",
+    "tools.doji.downloads": "file:../../../../tools.doji.downloads/tools.doji.downloads",
+    "tools.doji.formats.gguf": "file:../../../../tools.doji.formats.gguf/tools.doji.formats.gguf",
+    "tools.doji.model-hub": "file:../../../../tools.doji.model-hub/tools.doji.model-hub",
+    "tools.doji.sentis-utils": "file:../../../../tools.doji.sentis-utils/tools.doji.sentis-utils",
+    "tools.doji.tokenizers": "file:../../../../tools.doji.tokenizers/tools.doji.tokenizers",
+    "tools.doji.transformers": "file:../../../../tools.doji.transformers/tools.doji.transformers",
     "com.unity.inputsystem": "1.20.0",
     "com.unity.modules.adaptiveperformance": "1.0.0",
     "com.unity.modules.ai": "1.0.0",
@@ -30,8 +37,7 @@
     "com.unity.nuget.newtonsoft-json": "3.2.2",
     "com.unity.pipeline": "1.0.1",
     "com.unity.render-pipelines.universal": "17.6.0",
-    "com.unity.ugui": "2.6.0",
-    "tools.doji.blip-3d": "file:../../../tools.doji.blip-3d"
+    "com.unity.ugui": "2.6.0"
   },
   "scopedRegistries": [
     {

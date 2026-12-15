@@ -9,3 +9,5 @@ using System.Reflection;
 [assembly: AssemblyVersion("0.1.0.0")]
 [assembly: AssemblyFileVersion("0.1.0.0")]
 [assembly: AssemblyInformationalVersion("0.1.0")]
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Doji.Blip3D.Editor.Tests")]

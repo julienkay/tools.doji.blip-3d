@@ -15,13 +15,13 @@
     },
     "com.unity.burst": {
       "version": "2.0.0",
-      "depth": 2,
+      "depth": 1,
       "source": "builtin",
       "dependencies": {}
     },
     "com.unity.collections": {
       "version": "6.6.0",
-      "depth": 2,
+      "depth": 1,
       "source": "builtin",
       "dependencies": {
         "com.unity.burst": "1.8.25",
@@ -65,7 +65,7 @@
     },
     "com.unity.mathematics": {
       "version": "1.4.0",
-      "depth": 2,
+      "depth": 1,
       "source": "builtin",
       "dependencies": {}
     },
@@ -162,7 +162,7 @@
     },
     "com.unity.test-framework.performance": {
       "version": "6.6.0",
-      "depth": 3,
+      "depth": 2,
       "source": "builtin",
       "dependencies": {
         "com.unity.test-framework": "1.1.33",
@@ -187,42 +187,43 @@
       "source": "local",
       "dependencies": {
         "com.unity.ai.inference": "2.6.1",
+        "tools.doji.downloads": "1.0.0",
         "tools.doji.formats.gguf": "0.1.0",
         "tools.doji.model-hub": "0.1.0",
-        "tools.doji.sentis-utils": "0.2.0"
+        "tools.doji.sentis-utils": "0.2.0",
+        "tools.doji.transformers": "0.2.0"
       }
     },
     "tools.doji.downloads": {
-      "version": "1.0.0",
-      "depth": 2,
-      "source": "registry",
+      "version": "file:../../../../tools.doji.downloads/tools.doji.downloads",
+      "depth": 0,
+      "source": "local",
       "dependencies": {
+        "com.unity.modules.unitywebrequest": "1.0.0",
         "com.unity.nuget.newtonsoft-json": "3.2.2"
-      },
-      "url": "https://package.openupm.com"
+      }
     },
     "tools.doji.formats.gguf": {
-      "version": "0.1.0",
-      "depth": 1,
-      "source": "registry",
+      "version": "file:../../../../tools.doji.formats.gguf/tools.doji.formats.gguf",
+      "depth": 0,
+      "source": "local",
       "dependencies": {
         "com.unity.burst": "1.8.17",
         "com.unity.collections": "2.4.3",
         "com.unity.mathematics": "1.2.1"
-      },
-      "url": "https://package.openupm.com"
+      }
     },
     "tools.doji.formats.onnx": {
       "version": "0.1.0",
-      "depth": 2,
+      "depth": 1,
       "source": "registry",
       "dependencies": {},
       "url": "https://package.openupm.com"
     },
     "tools.doji.model-hub": {
-      "version": "0.1.0",
-      "depth": 1,
-      "source": "registry",
+      "version": "file:../../../../tools.doji.model-hub/tools.doji.model-hub",
+      "depth": 0,
+      "source": "local",
       "dependencies": {
         "tools.doji.downloads": "1.0.0",
         "tools.doji.formats.onnx": "0.1.0",
@@ -230,12 +231,11 @@
         "com.unity.ai.inference": "2.6.1",
         "tools.doji.sentis-utils": "0.2.0",
         "com.unity.nuget.newtonsoft-json": "3.2.2"
-      },
-      "url": "https://package.openupm.com"
+      }
     },
     "tools.doji.onnx-model-loader": {
       "version": "0.1.0",
-      "depth": 2,
+      "depth": 1,
       "source": "registry",
       "dependencies": {
         "tools.doji.formats.onnx": "0.1.0",
@@ -247,13 +247,34 @@
       "url": "https://package.openupm.com"
     },
     "tools.doji.sentis-utils": {
-      "version": "0.2.0",
-      "depth": 1,
-      "source": "registry",
+      "version": "file:../../../../tools.doji.sentis-utils/tools.doji.sentis-utils",
+      "depth": 0,
+      "source": "local",
       "dependencies": {
         "com.unity.ai.inference": "2.5.0"
-      },
-      "url": "https://package.openupm.com"
+      }
+    },
+    "tools.doji.tokenizers": {
+      "version": "file:../../../../tools.doji.tokenizers/tools.doji.tokenizers",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {
+        "com.unity.nuget.newtonsoft-json": "3.2.2"
+      }
+    },
+    "tools.doji.transformers": {
+      "version": "file:../../../../tools.doji.transformers/tools.doji.transformers",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {
+        "com.unity.ai.inference": "2.6.1",
+        "com.unity.nuget.newtonsoft-json": "3.2.2",
+        "tools.doji.downloads": "1.0.0",
+        "tools.doji.formats.gguf": "0.1.0",
+        "tools.doji.model-hub": "0.1.0",
+        "tools.doji.sentis-utils": "0.2.0",
+        "tools.doji.tokenizers": "0.1.0"
+      }
     },
     "com.unity.modules.adaptiveperformance": {
       "version": "1.0.0",
