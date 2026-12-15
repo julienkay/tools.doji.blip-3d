@@ -69,9 +69,9 @@ def fp16(t):
     return t.to(torch.float16).to(torch.float32)
 
 
-def records(generator):
+def records(generator, in_dim=None, cond_dim=None):
     """A text, a single-image and a two-image record, in the layout of blip3d.cond.encoder.CondEncoder.encode."""
-    i, d = CONNECTOR["in_dim"], FLOW["cond_channels"]
+    i, d = in_dim or CONNECTOR["in_dim"], cond_dim or FLOW["cond_channels"]
     text = {"modality": "t", "qwen": fp16(torch.randn(10, i, generator=generator)),
             "qwen_keep": torch.ones(10, dtype=torch.bool)}
 

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "doji-tech/tiny-blip3d-ss-gguf",
+      "revision": "243ba8024db1a1d5960724ed38761d65abe3a984"
+    }
+  ]
+}

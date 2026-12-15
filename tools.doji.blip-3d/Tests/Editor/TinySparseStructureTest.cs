@@ -22,7 +22,7 @@ namespace Doji.AI.Blip3D.Tests {
             new object[] { "tiny_blip3d_ss_q8_0.gguf", "tiny_ss_q8_0" },
         };
 
-        private static Tower Open(string file) => Tower.FromGguf(TinyModels.Path(file), Backend);
+        private static Tower Open(string file) => Tower.FromSingleFile(TinyModels.SparseStructure, file, Backend);
 
         [Test]
         public void Config_ComesFromTheFile() {

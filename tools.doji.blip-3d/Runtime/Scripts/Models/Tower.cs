@@ -41,6 +41,15 @@ namespace Doji.AI.Blip3D {
         }
 
         /// <summary>
+        /// Opens a tower from a GGUF file of a Hugging Face repository that AI Model Hub has already downloaded.
+        /// </summary>
+        /// <param name="modelId">The repository, declared in a model-hub-manifest.json.</param>
+        /// <param name="ggufFile">The GGUF file in the repository.</param>
+        public static Tower FromSingleFile(string modelId, string ggufFile, BackendType backend = BackendType.GPUCompute) {
+            return FromGguf(Hub.GetFilePath(modelId, ggufFile), backend);
+        }
+
+        /// <summary>
         /// Opens a tower from a GGUF file of a Hugging Face repository through AI Model Hub, which downloads it the
         /// first time and when the project's manifest pins a newer revision.
         /// </summary>

@@ -17,6 +17,11 @@ namespace Doji.AI.Blip3D.Tests {
             return asset.text.Split(',').Select(s => float.Parse(s, CultureInfo.InvariantCulture)).ToArray();
         }
 
+        /// <summary>The values of a .txt file outside the package, such as the fixtures of the real models.</summary>
+        public static float[] LoadFromPath(string path) {
+            return File.ReadAllText(path).Split(',').Select(s => float.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+        }
+
         public static Tensor<float> LoadTensor(string name, TensorShape shape) => new(shape, LoadFromFile(name));
 
         public static int[] LoadInts(string name) => LoadFromFile(name).Select(v => (int)v).ToArray();
@@ -47,18 +52,29 @@ namespace Doji.AI.Blip3D.Tests {
     }
 
     /// <summary>
-    /// The tiny random test models of tools/tiny_pipelines, in .cache/tiny of the repository.
+    /// Files that the tools/ scripts write to .cache of the repository: the tiny random test models in .cache/tiny,
+    /// the converted real models in .cache/gguf and their reference data in .cache/real. A test that needs a missing
+    /// file is ignored.
     /// </summary>
-    internal static class TinyModels {
+    internal static class CacheFiles {
 
-        public static string Path(string file) {
+        public static string Path(string folder, string file, string howToMake) {
             var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(Tower).Assembly);
             string root = System.IO.Path.GetDirectoryName(info.resolvedPath);
-            string path = System.IO.Path.Combine(root, ".cache", "tiny", file);
+            string path = System.IO.Path.Combine(root, ".cache", folder, file);
             if (!File.Exists(path)) {
-                Assert.Ignore($"{path} is missing. Run tools/tiny_pipelines/make_tiny_ss.py.");
+                Assert.Ignore($"{path} is missing. Run {howToMake}.");
             }
             return path;
         }
+    }
+
+    /// <summary>
+    /// The tiny random test models: doji-tech/tiny-blip3d-ss-gguf, declared in the companion project's
+    /// model-hub-manifest.json. tools/tiny_pipelines/make_tiny_ss.py makes them.
+    /// </summary>
+    internal static class TinyModels {
+
+        public const string SparseStructure = "doji-tech/tiny-blip3d-ss-gguf";
     }
 }

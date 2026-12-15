@@ -1,4 +1,5 @@
-"""GGUF files of version 3 with F32, F16 and Q8_0 tensors, written with numpy only.
+"""GGUF files of version 3 with F32 and block-quantized tensors (Q8_0 here, K-quants from kquants.py), written with
+numpy only.
 
 Tensors keep their torch shape and names. GGUF lists the dimensions innermost first, so a linear weight of torch
 shape (out, in) is (in, out) in the file, as llama.cpp and gguf-py write it.
@@ -10,15 +11,23 @@ import numpy as np
 
 ALIGNMENT = 32
 F32, F16, Q8_0 = 0, 1, 8
+TYPES = {"Q8_0": 8, "Q2_K": 10, "Q3_K": 11, "Q4_K": 12, "Q6_K": 14}
 
 
-class Q8:
+class Blocks:
+    """A tensor of raw quantized blocks: its torch shape, its GGML type id and its bytes."""
+
+    def __init__(self, shape, kind, raw):
+        self.shape, self.kind, self.raw = tuple(shape), kind, raw
+
+
+class Q8(Blocks):
     """A tensor in Q8_0 blocks, as ggml's quantize_row_q8_0_ref writes them: per 32 values a float16 scale
     d = max|x| / 127, then the 32 values round(x / d) as int8."""
 
     def __init__(self, array):
         array = np.asarray(array, dtype=np.float32)
-        self.shape = array.shape
+        self.shape, self.kind = array.shape, Q8_0
         blocks = array.reshape(-1, 32)
         d = np.abs(blocks).max(axis=1, keepdims=True) / 127
         inverse = np.divide(1, d, out=np.zeros_like(d), where=d != 0)
@@ -61,15 +70,15 @@ def _value(v):
 
 
 def write_gguf(path, metadata, tensors):
-    """Writes ``tensors`` (names to float arrays in torch shape, or Q8 tensors) with ``metadata`` (str, float,
-    bool, int as uint32, or a list of int32)."""
+    """Writes ``tensors`` (names to float arrays in torch shape, or Blocks) with ``metadata`` (str, float, bool, int
+    as uint32, or a list of int32)."""
     header = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata))
     for key, v in metadata.items():
         header += _string(key) + _value(v)
     chunks, offset = [], 0
     for name, tensor in tensors.items():
-        if isinstance(tensor, Q8):
-            shape, kind, raw = tensor.shape, Q8_0, tensor.raw
+        if isinstance(tensor, Blocks):
+            shape, kind, raw = tensor.shape, tensor.kind, tensor.raw
         else:
             array = np.ascontiguousarray(tensor, dtype=np.float32)
             shape, kind, raw = array.shape, F32, array.tobytes()
@@ -77,12 +86,14 @@ def write_gguf(path, metadata, tensors):
             shape = (1,)
         header += _string(name) + struct.pack("<I", len(shape)) + b"".join(struct.pack("<Q", d) for d in reversed(shape))
         header += struct.pack("<IQ", kind, offset)
+        raw = memoryview(raw).cast("B") if not isinstance(raw, bytes) else raw
         padding = (-len(raw)) % ALIGNMENT
-        chunks.append(raw + b"\0" * padding)
+        chunks.append((raw, padding))
         offset += len(raw) + padding
     header += b"\0" * ((-len(header)) % ALIGNMENT)
     with open(path, "wb") as f:
         f.write(header)
-        for c in chunks:
-            f.write(c)
+        for raw, padding in chunks:
+            f.write(raw)
+            f.write(b"\0" * padding)
     print(f"  wrote {os.path.basename(path)} ({len(header) + offset} bytes)")
