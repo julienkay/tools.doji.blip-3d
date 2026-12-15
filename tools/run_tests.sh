@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Runs the EditMode tests of the companion project headless and prints the summary and failures.
 #   tools/run_tests.sh [test filter]   (default: Doji.AI.Blip3D.Tests)
-# Needs that no other Unity has projects/BLIP-3D open. Logs and results go to projects/BLIP-3D/Logs.
+# PROJECT sets another project (default: projects/BLIP-3D), UNITY_ARGS adds editor arguments such as -force-d3d12.
+# Needs that no other Unity has the project open. Logs and results go to its Logs folder.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd -W 2>/dev/null || pwd)"
-PROJECT="$ROOT/projects/BLIP-3D"
+PROJECT="${PROJECT:-$ROOT/projects/BLIP-3D}"
 UNITY="${UNITY_EDITOR_PATH:-G:/UnityEditor/6000.6.4f1/Editor/Unity.exe}"
 FILTER="${1:-Doji.AI.Blip3D.Tests}"
 TS=$(date +%Y%m%d-%H%M%S)
