@@ -149,9 +149,55 @@ namespace Doji.AI.Blip3D.Tests {
                 float[] values = latent.DownloadToArray();
                 Debug.Log($"{file}: 24 steps in {watch.ElapsedMilliseconds} ms; step ends at {string.Join(", ", steps)} ms");
                 Assert.That(values.All(float.IsFinite));
+                tower.Unload();
+                Decode(latent, file);
             } finally {
                 owned.ForEach(o => o.Dispose());
             }
+        }
+
+        /// <summary>
+        /// Decodes the latent with the converted TRELLIS decoder (tools/convert_ss_decoder.py), if it is there, and
+        /// writes the voxels to .cache/real as a Wavefront OBJ file.
+        /// </summary>
+        private static void Decode(Tensor<float> latent, string file) {
+            string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", Decoder);
+            if (!System.IO.File.Exists(path)) {
+                Debug.Log($"{path} is missing: not decoded. Run tools/convert_ss_decoder.py.");
+                return;
+            }
+            using var decoder = SparseStructureDecoder.FromGguf(path, Resolution, Backend);
+            // The first run uploads the weights and compiles the shaders.
+            decoder.DecodeAsync(latent, sync: true).Wait();
+            var watch = Stopwatch.StartNew();
+            var grid = decoder.DecodeAsync(latent, sync: true).Result;
+            Debug.Log($"{file}: decoded {grid.Count} of {grid.Resolution * grid.Resolution * grid.Resolution} cells in {watch.ElapsedMilliseconds} ms");
+            Assert.That(grid.Count, Is.GreaterThan(0));
+            string obj = System.IO.Path.Combine(CacheFiles.Root, "real", System.IO.Path.GetFileNameWithoutExtension(file) + "_voxels.obj");
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(obj));
+            var mesh = grid.ToMesh();
+            ObjFile.Write(obj, mesh);
+            MeshPreview.Render(mesh, System.IO.Path.ChangeExtension(obj, ".png"));
+            UnityEngine.Object.DestroyImmediate(mesh);
+            Debug.Log($"Wrote {obj}");
+        }
+
+        private const string Decoder = "trellis_ss_dec_f16.gguf";
+
+        [Test]
+        public void Decoder_RunsAtFullSize() {
+            string path = CacheFiles.Path("gguf", Decoder, "tools/convert_ss_decoder.py");
+            using var decoder = SparseStructureDecoder.FromGguf(path, Resolution, Backend);
+            using var latent = new Tensor<float>(new TensorShape(1, Channels, Resolution, Resolution, Resolution),
+                Gaussian(Channels * Resolution * Resolution * Resolution, 5));
+            var (logits, _) = decoder.ExecuteAsync(latent, sync: true).Result;
+            Assert.That(logits.shape, Is.EqualTo(new TensorShape(1, 1, 64, 64, 64)));
+            using var values = logits.ReadbackAndClone();
+            float[] v = values.DownloadToArray();
+            Assert.That(v.All(float.IsFinite));
+            var watch = Stopwatch.StartNew();
+            decoder.DecodeAsync(latent, sync: true).Wait();
+            Debug.Log($"Decoder: {watch.ElapsedMilliseconds} ms; logits from {v.Min():g3} to {v.Max():g3}, {v.Count(x => x > 0)} of {v.Length} above 0");
         }
     }
 }

@@ -59,14 +59,14 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
 - Load one stage at a time: encoders, then SS, then shape, then texture, then decoders. Release each worker before the next. Peak VRAM is then one flow (about 0.75 GB at Q4_K) plus activations.
 - Flash attention for self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens). Compute the cross attention K and V of the conditioning once per stage, not once per step.
 - CFG: run the conditional and unconditional passes as a batch of 2 only inside the guidance interval; outside, one pass.
-- `Fused.GatedAddRMSNorm` does not fit as is: TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation. Add a fused LayerNorm-modulate layer to sentis-utils if the unfused ops are slow.
+- TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation: `Fused.GatedAddLayerNorm` of sentis-utils adds each sublayer to the residual stream and runs the next modulated norm in one layer. RoPE runs as `Attention.ApplyRotaryPosEmb` with neighbor pairs.
 - Sparse conv: a gather-GEMM layer in sentis-utils (neighbour map built once per resolution level on the GPU, then one BlockQuant MatMul over the gathered 27 x C_in rows, or 27 accumulated matmuls). The decoders reach hundreds of thousands of voxels at 512³: check the dispatch limits.
 
 ## Order of work
 
 1. Converter: range reads to GGUF for the SS flow and its connector. Python reference for one velocity call with fixed inputs, saved as fixtures (needs a CUDA PyTorch with TRELLIS.2's flow modules only; no sparse-conv extension for this step).
 2. SS flow graph in C#, parity test against the fixtures.
-3. SS decoder and occupancy to coords. First visible result: a voxel preview of the structure.
+3. SS decoder and occupancy to coords. First visible result: a voxel preview of the structure. Done: `SparseStructureDecoder` (tools/convert_ss_decoder.py, float16 convolutions, about 148 MB) gives the logits at 64³ and their max pool to 32³; `VoxelGrid` holds the occupied cells and builds a mesh of the outer faces. The channel LayerNorm is two ReduceMeans over the channel axis: Inference Engine's LayerNormalization skips its dispatch above 65535 rows, and 64³ has 262144. Until the conditioning encoders exist, the real flow runs on random conditioning, so its structures mean nothing yet; `RealSparseStructureTest.Sample_IsFinite` writes the voxels of its sample to .cache/real as OBJ and PNG.
 4. Shape and texture flows (same graph, sparse tokens).
 5. Sparse conv layer in sentis-utils, then the shape decoder and FlexiDualGrid mesh extraction. First mesh.
 6. Texture decoder, vertex colours and PBR attributes on the mesh.

@@ -58,10 +58,16 @@ namespace Doji.AI.Blip3D.Tests {
     /// </summary>
     internal static class CacheFiles {
 
+        /// <summary>The .cache folder of the repository.</summary>
+        public static string Root {
+            get {
+                var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(Tower).Assembly);
+                return System.IO.Path.Combine(System.IO.Path.GetDirectoryName(info.resolvedPath), ".cache");
+            }
+        }
+
         public static string Path(string folder, string file, string howToMake) {
-            var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(Tower).Assembly);
-            string root = System.IO.Path.GetDirectoryName(info.resolvedPath);
-            string path = System.IO.Path.Combine(root, ".cache", folder, file);
+            string path = System.IO.Path.Combine(Root, folder, file);
             if (!File.Exists(path)) {
                 Assert.Ignore($"{path} is missing. Run {howToMake}.");
             }
@@ -71,7 +77,7 @@ namespace Doji.AI.Blip3D.Tests {
 
     /// <summary>
     /// The tiny random test models: doji-tech/tiny-blip3d-ss-gguf, declared in the companion project's
-    /// model-hub-manifest.json. tools/tiny_pipelines/make_tiny_ss.py makes them.
+    /// model-hub-manifest.json. tools/tiny_pipelines/make_tiny_ss.py and make_tiny_ss_dec.py make them.
     /// </summary>
     internal static class TinyModels {
 
