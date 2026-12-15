@@ -24,6 +24,9 @@ namespace Doji.AI.Blip3D {
         /// <summary>The flow of the sparse structure tower; null for the other towers.</summary>
         public SparseStructureFlow SparseStructureFlow { get; }
 
+        /// <summary>The flow of the shape and texture towers; null for the sparse structure tower.</summary>
+        public StructuredLatentFlow StructuredLatentFlow { get; }
+
         private readonly FlowEulerSampler _sampler;
 
         private Tower(GgufFile file, BackendType backend) {
@@ -31,6 +34,8 @@ namespace Doji.AI.Blip3D {
             Conditioning = new Conditioning(file, backend);
             if (Config.Kind == TowerKind.SparseStructure) {
                 SparseStructureFlow = new SparseStructureFlow(file, Config, backend);
+            } else {
+                StructuredLatentFlow = new StructuredLatentFlow(file, Config, backend);
             }
             _sampler = new FlowEulerSampler(backend);
         }
@@ -69,11 +74,55 @@ namespace Doji.AI.Blip3D {
         /// <param name="noise">The starting latent. Not changed.</param>
         /// <param name="callback">Called after each step with the step index and the latent, which the sampler owns.</param>
         /// <returns>The latent at t = 0. The caller owns it.</returns>
-        public async Task<Tensor<float>> SampleSparseStructureAsync(ConditionRecord record, Tensor<float> noise, StageParams p,
+        public Task<Tensor<float>> SampleSparseStructureAsync(ConditionRecord record, Tensor<float> noise, StageParams p,
             Action<int, Tensor<float>> callback = null, bool sync = false) {
             if (SparseStructureFlow == null) {
                 throw new InvalidOperationException($"The {Config.Kind} tower has no sparse structure flow.");
             }
+            return SampleAsync(record, noise, p, RescaleStd.Unbiased,
+                (x, t, cond) => SparseStructureFlow.ExecuteAsync(x, t, cond, sync), callback, sync);
+        }
+
+        /// <summary>
+        /// Samples the shape latent of the voxels of <paramref name="voxels"/> from <paramref name="noise"/>, as
+        /// blip3d's <c>sample_shape</c> does: Euler steps with CFG inside the interval and the rescale with one
+        /// population std over all voxels and channels. The unconditional pass runs in the same batch as the
+        /// conditional one.
+        /// </summary>
+        /// <param name="voxels">The occupied cells of the sparse structure stage, in the order of the rows of
+        /// <paramref name="noise"/>.</param>
+        /// <param name="noise">The starting features, (1, voxels, channels). Not changed.</param>
+        /// <param name="callback">Called after each step with the step index and the latent, which the sampler owns.</param>
+        /// <returns>The normalized shape latent at t = 0, (1, voxels, channels). The caller owns it.</returns>
+        public async Task<Tensor<float>> SampleShapeAsync(ConditionRecord record, VoxelGrid voxels, Tensor<float> noise, StageParams p,
+            Action<int, Tensor<float>> callback = null, bool sync = false) {
+            if (Config.Kind != TowerKind.Shape) {
+                throw new InvalidOperationException($"The {Config.Kind} tower is not the shape tower.");
+            }
+            if (noise.shape.rank != 3 || noise.shape[1] != voxels.Count) {
+                throw new ArgumentException($"The noise must be (1, {voxels.Count}, channels), not {noise.shape}.", nameof(noise));
+            }
+            using var coords = Coords(voxels);
+            return await SampleAsync(record, noise, p, RescaleStd.Population,
+                (x, t, cond) => StructuredLatentFlow.ExecuteAsync(x, coords, t, cond, sync), callback, sync);
+        }
+
+        /// <summary>The (i, j, k) of each cell as float, (N, 3).</summary>
+        private static Tensor<float> Coords(VoxelGrid voxels) {
+            var values = new float[3 * voxels.Count];
+            for (int n = 0; n < voxels.Count; n++) {
+                var c = voxels.Cells[n];
+                values[3 * n] = c.x;
+                values[3 * n + 1] = c.y;
+                values[3 * n + 2] = c.z;
+            }
+            return new Tensor<float>(new TensorShape(voxels.Count, 3), values);
+        }
+
+        /// <summary>The Euler loop of every stage, with the velocity of <paramref name="velocity"/>.</summary>
+        private async Task<Tensor<float>> SampleAsync(ConditionRecord record, Tensor<float> noise, StageParams p, RescaleStd std,
+            Func<Tensor<float>, Tensor<float>, Tensor<float>, Task<Tensor<float>>> velocity,
+            Action<int, Tensor<float>> callback, bool sync) {
             var (pair, conditional) = await Conditioning.ExecuteAsync(record, sync);
             var x = noise;
             try {
@@ -83,8 +132,8 @@ namespace Doji.AI.Blip3D {
                     double t = times[i], tPrev = times[i + 1];
                     bool guided = p.Guided(t);
                     timestep.Upload(new[] { (float)(1000 * t) });
-                    var v = await SparseStructureFlow.ExecuteAsync(x, timestep, guided ? pair : conditional, sync);
-                    var next = _sampler.Step(x, v, t, tPrev, p, RescaleStd.Unbiased);
+                    var v = await velocity(x, timestep, guided ? pair : conditional);
+                    var next = _sampler.Step(x, v, t, tPrev, p, std);
                     if (x != noise) {
                         x.Dispose();
                     }
@@ -107,11 +156,13 @@ namespace Doji.AI.Blip3D {
         public void Unload() {
             Conditioning.Unload();
             SparseStructureFlow?.Unload();
+            StructuredLatentFlow?.Unload();
         }
 
         public void Dispose() {
             Conditioning.Dispose();
             SparseStructureFlow?.Dispose();
+            StructuredLatentFlow?.Dispose();
             _sampler.Dispose();
         }
     }

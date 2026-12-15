@@ -15,7 +15,7 @@ namespace Doji.AI.Blip3D.Tests {
 
         private const BackendType Backend = BackendType.GPUCompute;
         private const int Resolution = 4, Channels = 8, QwenChannels = 48, CondChannels = 64;
-        private static readonly StageParams Sampler = new(6, 7.5f, 0.7f, (0.6f, 1f), 5f);
+        private static readonly StageParams Sampler = new(6, 7.5f, 0.7f, (0.6, 1.0), 5f);
 
         private static readonly object[] Files = {
             new object[] { "tiny_blip3d_ss.gguf", "tiny_ss" },

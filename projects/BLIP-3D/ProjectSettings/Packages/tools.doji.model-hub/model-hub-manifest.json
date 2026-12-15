@@ -3,7 +3,7 @@
   "models": [
     {
       "id": "doji-tech/tiny-blip3d-ss-gguf",
-      "revision": "77ff2b899e0f59d7518aeffb6497d254adf3e033"
+      "revision": "79b04d928d070ab69dc5dce600856464a55761d4"
     },
     {
       "id": "Qwen/Qwen3-VL-2B-Instruct-GGUF",

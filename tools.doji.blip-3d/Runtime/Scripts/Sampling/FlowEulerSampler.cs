@@ -14,12 +14,15 @@ namespace Doji.AI.Blip3D {
         public float Cfg { get; }
         /// <summary>The share of the CFG rescale of the predicted x0 (0 for none).</summary>
         public float Rescale { get; }
-        /// <summary>The times t (1 is noise) at which guidance applies, both ends included.</summary>
-        public (float Start, float End) Interval { get; }
+        /// <summary>
+        /// The times t (1 is noise) at which guidance applies, both ends included. Double, as blip3d compares them: a
+        /// time of the grid can fall on an end, for example 0.6000000000000001 for 6 steps with a shift of 3.
+        /// </summary>
+        public (double Start, double End) Interval { get; }
         /// <summary>The time shift: t' = r t / (1 + (r - 1) t) on a uniform grid from 1 to 0.</summary>
         public float RescaleT { get; }
 
-        public StageParams(int steps, float cfg, float rescale, (float, float) interval, float rescaleT) {
+        public StageParams(int steps, float cfg, float rescale, (double, double) interval, float rescaleT) {
             Steps = steps;
             Cfg = cfg;
             Rescale = rescale;
@@ -28,9 +31,11 @@ namespace Doji.AI.Blip3D {
         }
 
         /// <summary>The sparse structure stage for image input (blip3d's <c>IMAGE_SS</c>).</summary>
-        public static StageParams ImageSparseStructure => new(24, 7.5f, 0.7f, (0.6f, 1f), 5f);
+        public static StageParams ImageSparseStructure => new(24, 7.5f, 0.7f, (0.6, 1.0), 5f);
         /// <summary>The sparse structure stage for text input (<c>TEXT_SS</c>).</summary>
-        public static StageParams TextSparseStructure => new(24, 10f, 0.7f, (0.6f, 1f), 5f);
+        public static StageParams TextSparseStructure => new(24, 10f, 0.7f, (0.6, 1.0), 5f);
+        /// <summary>The shape stage for text and image input (<c>SHAPE_24</c>).</summary>
+        public static StageParams Shape => new(24, 7.5f, 0.5f, (0.6, 1.0), 3f);
 
         /// <summary>TRELLIS's flow_euler grid: <c>linspace(1, 0, steps + 1)</c>, then the time shift, in float64.</summary>
         public double[] Times() {

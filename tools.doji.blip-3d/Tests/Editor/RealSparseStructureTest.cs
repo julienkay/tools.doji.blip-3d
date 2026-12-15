@@ -139,7 +139,7 @@ namespace Doji.AI.Blip3D.Tests {
                 owned.Add(noise);
                 var record = Record(owned);
                 // The first sample loads the weights and compiles the shaders.
-                var warm = new StageParams(2, 7.5f, 0.7f, (0f, 1f), 5f);
+                var warm = new StageParams(2, 7.5f, 0.7f, (0.0, 1.0), 5f);
                 owned.Add(SyncTask.Run(tower.SampleSparseStructureAsync(record, noise, warm, sync: true)));
                 var watch = Stopwatch.StartNew();
                 var steps = new List<long>();
@@ -158,13 +158,14 @@ namespace Doji.AI.Blip3D.Tests {
 
         /// <summary>
         /// Decodes the latent with the converted TRELLIS decoder (tools/convert_ss_decoder.py), if it is there, and
-        /// writes the voxels to .cache/real as a Wavefront OBJ file.
+        /// writes the voxels to .cache/real as a Wavefront OBJ file and a PNG picture. Returns the voxels, or null without
+        /// the decoder.
         /// </summary>
-        internal static void Decode(Tensor<float> latent, string file) {
+        internal static VoxelGrid Decode(Tensor<float> latent, string file) {
             string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", Decoder);
             if (!System.IO.File.Exists(path)) {
                 Debug.Log($"{path} is missing: not decoded. Run tools/convert_ss_decoder.py.");
-                return;
+                return null;
             }
             using var decoder = SparseStructureDecoder.FromGguf(path, Resolution, Backend);
             // The first run uploads the weights and compiles the shaders.
@@ -180,6 +181,7 @@ namespace Doji.AI.Blip3D.Tests {
             MeshPreview.Render(mesh, System.IO.Path.ChangeExtension(obj, ".png"));
             UnityEngine.Object.DestroyImmediate(mesh);
             Debug.Log($"Wrote {obj}");
+            return grid;
         }
 
         private const string Decoder = "trellis_ss_dec_f16.gguf";

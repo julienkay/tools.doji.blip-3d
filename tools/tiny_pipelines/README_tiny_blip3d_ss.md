@@ -15,9 +15,11 @@ files of `julienkay/BLIP-3D-gguf`.
   BLIP-3D conditioning connector (`connector.*`) and the view codes (`views.table`), with the tensor names of
   `Blip3DTower`.
 - `tiny_blip3d_ss_q8_0.gguf`: the same file with the linear weights in Q8_0.
+- `tiny_blip3d_shape.gguf`: a tiny random shape tower: a TRELLIS.2 `SLatFlowModel` (`flow.*`), the connector and the
+  view codes, with the tensor names of `Blip3DTower`.
 - `tiny_trellis_ss_dec.gguf`: a tiny random TRELLIS `SparseStructureDecoder` (channels 32, 16, 8), the decoder
   that turns the sparse structure latent into an occupancy grid, with the convolutions of the blocks in float16 as
   in `ss_dec_conv3d_16l8_fp16` of `microsoft/TRELLIS-image-large`.
 
 The tests of [tools.doji.blip-3d](https://github.com/julienkay/tools.doji.blip-3d) use them.
-`tools/tiny_pipelines/make_tiny_ss.py` and `make_tiny_ss_dec.py` in that repository make them.
+`tools/tiny_pipelines/make_tiny_ss.py`, `make_tiny_shape.py` and `make_tiny_ss_dec.py` in that repository make them.

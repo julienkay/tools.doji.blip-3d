@@ -222,6 +222,37 @@ namespace Doji.AI.Blip3D {
         }
 
         /// <summary>
+        /// The TRELLIS.2 <c>SLatFlowModel</c> of the shape and texture towers: the velocity of the features of the
+        /// occupied voxels. One batch element is one sparse tensor, so its full attention is the attention over all
+        /// voxels, and the blocks are those of the sparse structure flow.
+        /// </summary>
+        /// <remarks>
+        /// Inputs: <c>x</c> (1, N, in) the features of the voxels, <c>coords</c> (N, 3) their (i, j, k) as float,
+        /// <c>t</c> (1) the timestep times 1000, <c>cond</c> (B, T, C). With B = 2 (the conditional and the
+        /// unconditional tokens), the model runs both CFG passes at once on the same x. Output <c>velocity</c>
+        /// (B, N, out).
+        /// </remarks>
+        public static ModelFile BuildStructuredLatentFlow(GgufFile file) {
+            var config = Config(file);
+            if (config.Kind == TowerKind.SparseStructure) {
+                throw new ArgumentException($"{file.Path} holds the sparse structure tower, which has a dense flow.");
+            }
+            var graph = new FunctionalGraph();
+            var w = new GgufWeights(file, graph);
+            var x = graph.AddInput<float>(new DynamicTensorShape(1, -1, config.InChannels), "x");
+            var coords = graph.AddInput<float>(new DynamicTensorShape(-1, 3), "coords");
+            var t = graph.AddInput<float>(new DynamicTensorShape(1), "t");
+            var cond = graph.AddInput<float>(new DynamicTensorShape(-1, -1, config.CondChannels), "cond");
+
+            var h = Linear(w, x, "flow.input_layer");
+            h += cond[.., ..1, ..1] * 0f;
+            var (cos, sin) = Rope(coords, config.HeadDim);
+            h = Blocks(w, config, h, t, cond, cos, sin);
+            graph.AddOutput(Linear(w, h, "flow.out_layer"), "velocity");
+            return w.Compile();
+        }
+
+        /// <summary>
         /// The time embedding, the shared adaLN modulation and the <c>ModulatedTransformerCrossBlock</c>s of a
         /// TRELLIS.2 flow, on tokens (B, N, D), and the final LayerNorm (no affine parameters) of the flow.
         /// </summary>
@@ -341,6 +372,25 @@ namespace Doji.AI.Blip3D {
             }
             var shape = new TensorShape(tokens, headDim);
             return (F.Constant(new Tensor<float>(shape, cos)), F.Constant(new Tensor<float>(shape, sin)));
+        }
+
+        /// <summary>
+        /// <see cref="Rope(float[], int)"/> in the graph, for the coordinates of the voxels (N, 3): TRELLIS.2's
+        /// <c>SparseRotaryPositionEmbedder</c>. The angles are the product of the coordinates with a (3, pairs) table
+        /// that holds each frequency in the row of its axis. Each angle is one product and zeros, so it is the float32
+        /// product of torch's outer product.
+        /// </summary>
+        private static (FunctionalTensor cos, FunctionalTensor sin) Rope(FunctionalTensor coords, int headDim) {
+            int pairs = headDim / 2, perAxis = pairs / 3;
+            var table = new float[3 * pairs];
+            for (int p = 0; p < 3 * perAxis; p++) {
+                int axis = p / perAxis, f = p % perAxis;
+                table[axis * pairs + p] = 1f / MathF.Pow(10000f, (float)f / perAxis);
+            }
+            var angles = F.MatMul(coords, F.Constant(new Tensor<float>(new TensorShape(3, pairs), table))).Unsqueeze(-1);
+            // Each angle for both values of its pair, as Attention.ApplyRotaryPosEmb takes them with neighbor pairs.
+            angles = F.Concat(new[] { angles, angles }, -1).Reshape(new[] { -1, headDim });
+            return (F.Cos(angles), F.Sin(angles));
         }
 
         #endregion
