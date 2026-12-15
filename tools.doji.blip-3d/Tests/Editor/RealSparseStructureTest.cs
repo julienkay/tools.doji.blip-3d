@@ -18,10 +18,10 @@ namespace Doji.AI.Blip3D.Tests {
         private const int Resolution = 16, Channels = 8, QwenChannels = 2048, CondChannels = 1024;
         private const string Baseline = "blip3d_ss_q8_0.gguf";
 
-        private static Tower Open(string file) =>
+        internal static Tower Open(string file) =>
             Tower.FromGguf(CacheFiles.Path("gguf", file, "tools/convert_tower.py ss --type <type>"), Backend);
 
-        private static float[] Gaussian(int count, int seed) {
+        internal static float[] Gaussian(int count, int seed) {
             var random = new System.Random(seed);
             var values = new float[count];
             for (int i = 0; i < count; i++) {
@@ -160,7 +160,7 @@ namespace Doji.AI.Blip3D.Tests {
         /// Decodes the latent with the converted TRELLIS decoder (tools/convert_ss_decoder.py), if it is there, and
         /// writes the voxels to .cache/real as a Wavefront OBJ file.
         /// </summary>
-        private static void Decode(Tensor<float> latent, string file) {
+        internal static void Decode(Tensor<float> latent, string file) {
             string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", Decoder);
             if (!System.IO.File.Exists(path)) {
                 Debug.Log($"{path} is missing: not decoded. Run tools/convert_ss_decoder.py.");

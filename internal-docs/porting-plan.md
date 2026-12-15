@@ -71,6 +71,7 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
 5. Sparse conv layer in sentis-utils, then the shape decoder and FlexiDualGrid mesh extraction. First mesh.
 6. Texture decoder, vertex colours and PBR attributes on the mesh.
 7. Conditioning: DINOv3 (image input), then Qwen3-VL (text and image input). Until then, fixtures of the conditioning tokens drive the flows.
+   Text input is done: `QwenEncoder` runs the language model of `Qwen/Qwen3-VL-2B-Instruct-GGUF` (Q4_K_M by default) through `LlamaGguf.HiddenStates` of tools.doji.transformers, with blip3d's prompt templates, chat text and structural-token filter. `QwenEncoderTokensTest` checks the token ids and the kept tokens against blip3d with the processor of Qwen3-VL-2B-Instruct (tools/make_qwen_tokens.py). The layers themselves are checked against transformers by the FLUX.3 tests of tools.doji.diffusers. "a red chair" through the encoder, the SS tower and its decoder gives a chair (`RealQwenEncoderTest`). Image input still needs the vision tower of Qwen3-VL and DINOv3.
 8. Texture baking and GLB export, the 1024³ cascade, Samples, docs.
 
 ## Licenses

@@ -4,6 +4,18 @@
     {
       "id": "doji-tech/tiny-blip3d-ss-gguf",
       "revision": "77ff2b899e0f59d7518aeffb6497d254adf3e033"
+    },
+    {
+      "id": "Qwen/Qwen3-VL-2B-Instruct-GGUF",
+      "revision": "52d6c8ffea26cc873ac5ad116f8631268d7eb503",
+      "files": [
+        {
+          "path": "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+        },
+        {
+          "path": "Qwen3VL-2B-Instruct-Q8_0.gguf"
+        }
+      ]
     }
   ]
 }
