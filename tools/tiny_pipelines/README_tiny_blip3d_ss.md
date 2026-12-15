@@ -17,6 +17,8 @@ files of `julienkay/BLIP-3D-gguf`.
 - `tiny_blip3d_ss_q8_0.gguf`: the same file with the linear weights in Q8_0.
 - `tiny_blip3d_shape.gguf`: a tiny random shape tower: a TRELLIS.2 `SLatFlowModel` (`flow.*`), the connector and the
   view codes, with the tensor names of `Blip3DTower`.
+- `tiny_blip3d_tex.gguf`: a tiny random texture tower, laid out as the shape tower. Its flow reads the noisy texture
+  latent and the shape latent of the same voxels, one after the other.
 - `tiny_trellis_ss_dec.gguf`: a tiny random TRELLIS `SparseStructureDecoder` (channels 32, 16, 8), the decoder
   that turns the sparse structure latent into an occupancy grid, with the convolutions of the blocks in float16 as
   in `ss_dec_conv3d_16l8_fp16` of `microsoft/TRELLIS-image-large`.
@@ -25,6 +27,9 @@ files of `julienkay/BLIP-3D-gguf`.
   latent statistics (`latent_mean`, `latent_std`), in float32.
 - `tiny_trellis2_shape_dec_f16.gguf`: the same decoder with its matrices and convolutions in float16, as the real
   checkpoint. The float32 file holds the same values.
+- `tiny_trellis2_tex_dec_f16.gguf`: a tiny random TRELLIS.2 texture decoder, a `SparseUnetVaeDecoder` with the levels
+  of the shape decoder that takes its subdivisions from it, with 6 outputs (base color, metallic, roughness, alpha), in
+  float16 as `tex_dec_next_dc_f16c32_fp16`.
 
 The tests of [tools.doji.blip-3d](https://github.com/julienkay/tools.doji.blip-3d) use them.
 `tools/tiny_pipelines/make_tiny_ss.py`, `make_tiny_shape.py`, `make_tiny_ss_dec.py` and `make_tiny_shape_dec.py` in that repository make them.

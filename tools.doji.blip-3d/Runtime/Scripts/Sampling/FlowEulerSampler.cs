@@ -36,6 +36,10 @@ namespace Doji.AI.Blip3D {
         public static StageParams TextSparseStructure => new(24, 10f, 0.7f, (0.6, 1.0), 5f);
         /// <summary>The shape stage for text and image input (<c>SHAPE_24</c>).</summary>
         public static StageParams Shape => new(24, 7.5f, 0.5f, (0.6, 1.0), 3f);
+        /// <summary>The texture stage for text input (<c>TEXT_TEX</c>): guidance only at the noisiest times.</summary>
+        public static StageParams TextTexture => new(24, 3f, 0.7f, (0.9, 1.0), 5f);
+        /// <summary>The texture stage for image input (<c>IMAGE_TEX</c>).</summary>
+        public static StageParams ImageTexture => new(24, 2f, 0.7f, (0.9, 1.0), 5f);
 
         /// <summary>TRELLIS's flow_euler grid: <c>linspace(1, 0, steps + 1)</c>, then the time shift, in float64.</summary>
         public double[] Times() {

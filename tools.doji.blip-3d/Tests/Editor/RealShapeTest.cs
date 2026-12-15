@@ -9,7 +9,8 @@ namespace Doji.AI.Blip3D.Tests {
 
     /// <summary>
     /// The converted shape tower (tools/convert_tower.py shape) after the real text conditioning and sparse structure
-    /// stage: a caption to the shape latent of its voxels. Ignored when a file is missing.
+    /// stage: a caption to the shape latent of its voxels, its mesh, and, when the texture tower and decoder are there,
+    /// the texture latent and the PBR attributes of the mesh. Ignored when a file is missing.
     /// </summary>
     public class RealShapeTest {
 
@@ -64,9 +65,84 @@ namespace Doji.AI.Blip3D.Tests {
                 if (f16 != null && q8 != null) {
                     CompareDecoders(f16, q8);
                 }
+                if (f16 != null) {
+                    Texture(record, voxels, latent, f16, owned);
+                }
             } finally {
                 owned.ForEach(o => o.Dispose());
             }
+        }
+
+        private const string TextureTowerFile = "blip3d_tex_q4_k.gguf";
+
+        /// <summary>
+        /// The texture stage on the shape: the texture tower (tools/convert_tower.py tex) samples the texture latent with
+        /// the text preset, then the texture decoder (tools/convert_shape_decoder.py --decoder tex) gives the attributes
+        /// of the voxels of <paramref name="shape"/>, in float16 and in Q8_0. Writes the colored mesh to .cache/real.
+        /// </summary>
+        private static void Texture(ConditionRecord record, VoxelGrid voxels, Tensor<float> shapeLatent, ShapeVoxels shape, List<Tensor> owned) {
+            string towerPath = System.IO.Path.Combine(CacheFiles.Root, "gguf", TextureTowerFile);
+            string f16Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_f16.gguf");
+            string q8Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_q8_0.gguf");
+            if (!System.IO.File.Exists(towerPath) || !System.IO.File.Exists(f16Path)) {
+                Debug.Log($"{towerPath} or {f16Path} is missing: no texture. Run tools/fetch_tower.py tex, tools/convert_tower.py tex " +
+                          "and tools/convert_shape_decoder.py --decoder tex.");
+                return;
+            }
+            Tensor<float> latent;
+            using (var tower = Tower.FromGguf(towerPath, Backend)) {
+                int channels = tower.Config.OutChannels;
+                var noise = new Tensor<float>(new TensorShape(1, voxels.Count, channels),
+                    RealSparseStructureTest.Gaussian(voxels.Count * channels, 2));
+                owned.Add(noise);
+                var watch = Stopwatch.StartNew();
+                latent = SyncTask.Run(tower.SampleTextureAsync(record, voxels, shapeLatent, noise, StageParams.TextTexture, sync: true));
+                owned.Add(latent);
+                float[] values = latent.DownloadToArray();
+                double mean = values.Average(), std = System.Math.Sqrt(values.Average(v => (v - mean) * (v - mean)));
+                Debug.Log($"{TextureTowerFile}: {StageParams.TextTexture.Steps} steps in {watch.ElapsedMilliseconds} ms (with the upload); " +
+                          $"latent mean {mean:F3}, std {std:F3}");
+                Assert.That(values.All(float.IsFinite));
+                Assert.That(std, Is.InRange(0.2, 5.0));
+            }
+
+            TextureVoxels DecodeTexture(string path) {
+                using var decoder = TextureDecoder.FromGguf(path, Backend);
+                var watch = Stopwatch.StartNew();
+                var output = SyncTask.Run(decoder.DecodeAsync(latent, voxels, shape, sync: true));
+                Debug.Log($"{System.IO.Path.GetFileName(path)}: decoded the attributes of {output.Count} voxels in {watch.ElapsedMilliseconds} ms (with the upload)");
+                Assert.That(output.Coords, Is.EqualTo(shape.Coords));
+                Assert.That(output.Features.All(float.IsFinite));
+                return output;
+            }
+
+            var texture = DecodeTexture(f16Path);
+            var names = new[] { "red", "green", "blue", "metallic", "roughness", "alpha" };
+            var means = new double[texture.Channels];
+            for (int n = 0; n < texture.Count; n++) {
+                for (int c = 0; c < texture.Channels; c++) {
+                    means[c] += texture.Features[n * texture.Channels + c] / texture.Count;
+                }
+            }
+            Debug.Log("Mean attributes: " + string.Join(", ", names.Select((name, c) => $"{name} {means[c]:F3}")));
+            if (System.IO.File.Exists(q8Path)) {
+                var q8 = DecodeTexture(q8Path);
+                double sum = 0, max = 0;
+                for (int i = 0; i < q8.Features.Length; i++) {
+                    double d = System.Math.Abs(q8.Features[i] - texture.Features[i]);
+                    sum += d;
+                    max = System.Math.Max(max, d);
+                }
+                Debug.Log($"Q8_0 texture decoder against float16: attributes differ by {sum / q8.Features.Length:G3} on average, {max:G3} at most");
+                Assert.That(sum / q8.Features.Length, Is.LessThan(0.02));
+            }
+
+            var mesh = FlexibleDualGrid.ToMesh(shape, texture);
+            string obj = System.IO.Path.Combine(CacheFiles.Root, "real", "shape_" + Caption.Replace(' ', '_') + "_textured_mesh.obj");
+            ObjFile.Write(obj, mesh);
+            MeshPreview.Render(mesh, System.IO.Path.ChangeExtension(obj, ".png"));
+            UnityEngine.Object.DestroyImmediate(mesh);
+            Debug.Log($"Wrote {obj}");
         }
 
         /// <summary>
@@ -81,9 +157,9 @@ namespace Doji.AI.Blip3D.Tests {
                 return null;
             }
             using var decoder = ShapeDecoder.FromGguf(path, Backend);
-            var counts = new List<int>();
             var watch = Stopwatch.StartNew();
-            var output = SyncTask.Run(decoder.DecodeAsync(latent, voxels, sync: true, subdivisions: counts));
+            var output = SyncTask.Run(decoder.DecodeAsync(latent, voxels, sync: true));
+            var counts = output.Subdivisions.Counts;
             long decode = watch.ElapsedMilliseconds;
             watch.Restart();
             var (vertices, triangles) = FlexibleDualGrid.Extract(output);

@@ -25,10 +25,19 @@ namespace Doji.AI.Blip3D {
         /// <param name="timestep">The time of the flow times 1000, (1).</param>
         /// <param name="cond">The conditioning tokens, (B, tokens, channels). With the CFG pair (B = 2), the output
         /// holds both velocities.</param>
+        /// <param name="shape">For the texture flow only: the normalized shape latent of the voxels, (1, N, shape
+        /// channels), which the flow reads after <paramref name="x"/>.</param>
         /// <returns>The velocity, (B, N, channels). The worker owns it, and the next run overwrites it.</returns>
         public async Task<Tensor<float>> ExecuteAsync(Tensor<float> x, Tensor<float> coords, Tensor<float> timestep,
-            Tensor<float> cond, bool sync = false) {
+            Tensor<float> cond, Tensor<float> shape = null, bool sync = false) {
+            if ((Config.Kind == TowerKind.Texture) != (shape != null)) {
+                throw new System.ArgumentException(Config.Kind == TowerKind.Texture
+                    ? "The texture flow needs the shape latent." : $"The {Config.Kind} flow takes no shape latent.", nameof(shape));
+            }
             SetInput("x", x);
+            if (shape != null) {
+                SetInput("shape", shape);
+            }
             SetInput("coords", coords);
             SetInput("t", timestep);
             SetInput("cond", cond);

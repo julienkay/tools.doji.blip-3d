@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Doji.AI.ModelHub;
@@ -15,33 +14,32 @@ namespace Doji.AI.Blip3D {
     /// mesh.
     /// </summary>
     /// <remarks>
-    /// One graph per resolution level (see <see cref="ShapeDecoderGguf"/>). Between two levels the CPU reads the
+    /// One graph per resolution level (see <see cref="SparseDecoderGguf"/>). Between two levels the CPU reads the
     /// predicted subdivision of each voxel and makes the voxels of the next level, in the order of TRELLIS.2's
-    /// <c>SparseChannel2Spatial</c>: by parent voxel, then by child.
+    /// <c>SparseChannel2Spatial</c>: by parent voxel, then by child. The output keeps these subdivisions for the
+    /// <see cref="TextureDecoder"/>.
     /// </remarks>
     public sealed class ShapeDecoder : IDisposable {
 
         /// <summary>The side of the grid of the output voxels.</summary>
-        public int Resolution => _config.Resolution;
+        public int Resolution => _decoder.Config.Resolution;
 
         /// <summary>The side of the grid of the latent's voxels.</summary>
-        public int LatentResolution => _config.LevelResolution(0);
+        public int LatentResolution => _decoder.Config.LevelResolution(0);
 
         /// <summary>The range of the dual vertices around their voxel.</summary>
-        public float VoxelMargin => _config.VoxelMargin;
+        public float VoxelMargin => _decoder.Config.VoxelMargin;
 
         public BackendType Backend { get; }
 
-        private readonly ShapeDecoderGguf.Config _config;
-        private readonly Level[] _levels;
+        private readonly SparseDecoder _decoder;
 
         private ShapeDecoder(GgufFile file, BackendType backend) {
-            Backend = backend;
-            _config = ShapeDecoderGguf.ReadConfig(file);
-            _levels = new Level[_config.Levels];
-            for (int i = 0; i < _levels.Length; i++) {
-                _levels[i] = new Level(ShapeDecoderGguf.BuildLevel(file, _config, i), backend, i == _levels.Length - 1);
+            if (file.Architecture != SparseDecoderGguf.ShapeArchitecture) {
+                throw new ArgumentException($"{file.Path} holds no TRELLIS.2 shape decoder (general.architecture is {file.Architecture ?? "missing"}).");
             }
+            Backend = backend;
+            _decoder = new SparseDecoder(file, backend);
         }
 
         /// <summary>Opens the decoder in the GGUF file at <paramref name="path"/>.</summary>
@@ -73,15 +71,22 @@ namespace Doji.AI.Blip3D {
         /// <param name="latent">The normalized shape latent of the flow, (N, latent channels) or (1, N, latent
         /// channels), with one row per voxel of <paramref name="voxels"/>.</param>
         /// <param name="voxels">The voxels of the latent, on a grid of <see cref="LatentResolution"/>.</param>
-        /// <param name="subdivisions">If not null, gets the number of voxels of each level after the first.</param>
-        public async Task<ShapeVoxels> DecodeAsync(Tensor<float> latent, VoxelGrid voxels, bool sync = false,
-            List<int> subdivisions = null) {
-            if (voxels.Resolution != LatentResolution) {
-                throw new ArgumentException($"The decoder decodes voxels of a {LatentResolution}³ grid, not of a {voxels.Resolution}³ grid.");
+        public async Task<ShapeVoxels> DecodeAsync(Tensor<float> latent, VoxelGrid voxels, bool sync = false) {
+            var config = _decoder.Config;
+            var coords = Coords(voxels, LatentResolution, latent, config.LatentChannels);
+            var subdivisions = new Subdivisions();
+            var (outCoords, features) = await _decoder.DecodeAsync(latent, coords, null, subdivisions, sync);
+            return new ShapeVoxels(Resolution, VoxelMargin, outCoords, features, config.OutChannels, subdivisions);
+        }
+
+        /// <summary>The (x, y, z) of each voxel of <paramref name="voxels"/>, after checks of the latent.</summary>
+        internal static int[] Coords(VoxelGrid voxels, int resolution, Tensor<float> latent, int channels) {
+            if (voxels.Resolution != resolution) {
+                throw new ArgumentException($"The decoder decodes voxels of a {resolution}³ grid, not of a {voxels.Resolution}³ grid.");
             }
             int count = voxels.Count;
-            if (latent.shape.length != count * _config.LatentChannels) {
-                throw new ArgumentException($"The latent {latent.shape} does not hold {_config.LatentChannels} channels for {count} voxels.");
+            if (latent.shape.length != count * channels) {
+                throw new ArgumentException($"The latent {latent.shape} does not hold {channels} channels for {count} voxels.");
             }
             var coords = new int[count * 3];
             for (int n = 0; n < count; n++) {
@@ -90,141 +95,16 @@ namespace Doji.AI.Blip3D {
                 coords[3 * n + 1] = c.y;
                 coords[3 * n + 2] = c.z;
             }
-            if (count == 0) {
-                return new ShapeVoxels(Resolution, VoxelMargin, coords, Array.Empty<float>(), _config.OutChannels);
-            }
-
-            // The graph takes (N, channels); the shape goes back after the run.
-            var latentShape = latent.shape;
-            latent.Reshape(new TensorShape(count, _config.LatentChannels));
-            using var coordsTensor = new Tensor<int>(new TensorShape(count, 3), coords);
-            var level = _levels[0];
-            level.SetInput("latent", latent);
-            level.SetInput("coords", coordsTensor);
-            Tensor<float> subdiv = null, parent = null, skip = null;
-            try {
-                for (int i = 0; ; i++) {
-                    var outputs = await level.RunAndTakeAsync(sync);
-                    DisposeAll(subdiv, parent, skip);
-                    if (i == _levels.Length - 1) {
-                        using var result = outputs[0] as Tensor<float>;
-                        using var values = sync ? result.ReadbackAndClone() : await result.ReadbackAndCloneAsync();
-                        return new ShapeVoxels(Resolution, VoxelMargin, coords, values.DownloadToArray(), _config.OutChannels);
-                    }
-                    subdiv = outputs[0] as Tensor<float>;
-                    parent = outputs[1] as Tensor<float>;
-                    skip = outputs[2] as Tensor<float>;
-                    float[] logits;
-                    using (var readback = sync ? subdiv.ReadbackAndClone() : await subdiv.ReadbackAndCloneAsync()) {
-                        logits = readback.DownloadToArray();
-                    }
-                    var (children, index) = Subdivide(coords, logits);
-                    subdivisions?.Add(index.Length);
-                    if (index.Length == 0) {
-                        return new ShapeVoxels(Resolution, VoxelMargin, Array.Empty<int>(), Array.Empty<float>(), _config.OutChannels);
-                    }
-                    coords = children;
-                    level = _levels[i + 1];
-                    // The level keeps the tensors it gets until its run: they are disposed after it.
-                    var indexTensor = new Tensor<int>(new TensorShape(index.Length), index);
-                    var coordsOfChildren = new Tensor<int>(new TensorShape(index.Length, 3), coords);
-                    level.SetInput("parent", parent);
-                    level.SetInput("skip", skip);
-                    level.SetInput("index", indexTensor);
-                    level.SetInput("coords", coordsOfChildren);
-                    level.Owned.Add(indexTensor);
-                    level.Owned.Add(coordsOfChildren);
-                }
-            } finally {
-                latent.Reshape(latentShape);
-                DisposeAll(subdiv, parent, skip);
-                foreach (var l in _levels) {
-                    l.DisposeOwned();
-                }
-            }
+            return coords;
         }
 
-        /// <summary>
-        /// The voxels of the next level: for each voxel in order, the children of its 2 x 2 x 2 cell with a logit
-        /// above 0, child s at offset (s &amp; 1, s &gt;&gt; 1 &amp; 1, s &gt;&gt; 2 &amp; 1). Also the index parent * 8 + s
-        /// of each child, which picks its channels from the output of the split.
-        /// </summary>
-        internal static (int[] coords, int[] index) Subdivide(int[] coords, float[] logits) {
-            int count = coords.Length / 3, children = 0;
-            for (int i = 0; i < count * 8; i++) {
-                if (logits[i] > 0) {
-                    children++;
-                }
-            }
-            var next = new int[children * 3];
-            var index = new int[children];
-            int m = 0;
-            for (int n = 0; n < count; n++) {
-                for (int s = 0; s < 8; s++) {
-                    if (logits[n * 8 + s] > 0) {
-                        next[3 * m] = 2 * coords[3 * n] + (s & 1);
-                        next[3 * m + 1] = 2 * coords[3 * n + 1] + (s >> 1 & 1);
-                        next[3 * m + 2] = 2 * coords[3 * n + 2] + (s >> 2 & 1);
-                        index[m++] = n * 8 + s;
-                    }
-                }
-            }
-            return (next, index);
-        }
-
-        private static void DisposeAll(params Tensor[] tensors) {
-            foreach (var t in tensors) {
-                t?.Dispose();
-            }
-        }
+        /// <inheritdoc cref="SparseDecoder.Subdivide"/>
+        internal static (int[] coords, int[] index) Subdivide(int[] coords, float[] logits) => SparseDecoder.Subdivide(coords, logits);
 
         /// <summary>Frees the GPU memory of the decoder. The next decode uploads the weights again.</summary>
-        public void Unload() {
-            foreach (var level in _levels) {
-                level.Unload();
-            }
-        }
+        public void Unload() => _decoder.Unload();
 
-        public void Dispose() {
-            foreach (var level in _levels) {
-                level.Dispose();
-            }
-        }
-
-        /// <summary>The graph of one level.</summary>
-        private sealed class Level : ModelRunner {
-
-            private readonly bool _last;
-
-            /// <summary>Input tensors that the decoder made for this level, disposed after its run.</summary>
-            public readonly List<Tensor> Owned = new List<Tensor>();
-
-            public Level(ModelFile file, BackendType backend, bool last) : base(file, backend, layersPerFrame: 50) {
-                _last = last;
-            }
-
-            protected override ModelOptimizations Optimizations => new ModelOptimizations { ZeroCopyReshape = true };
-
-            public new void SetInput(string name, Tensor input) => base.SetInput(name, input);
-
-            /// <summary>Runs the level and takes its outputs: <c>out</c> for the last level, else <c>subdiv</c>,
-            /// <c>parent</c> and <c>skip</c>. The caller owns them.</summary>
-            public async Task<Tensor[]> RunAndTakeAsync(bool sync) {
-                await RunAsync(sync);
-                var outputs = new Tensor[_last ? 1 : 3];
-                for (int i = 0; i < outputs.Length; i++) {
-                    outputs[i] = Worker.TakeOutput(i);
-                }
-                return outputs;
-            }
-
-            public void DisposeOwned() {
-                foreach (var t in Owned) {
-                    t.Dispose();
-                }
-                Owned.Clear();
-            }
-        }
+        public void Dispose() => _decoder.Dispose();
     }
 
     /// <summary>
@@ -247,12 +127,17 @@ namespace Doji.AI.Blip3D {
 
         public int Count => Coords.Length / 3;
 
-        public ShapeVoxels(int resolution, float voxelMargin, int[] coords, float[] features, int channels) {
+        /// <summary>The voxels of each level of the decoder, which the <see cref="TextureDecoder"/> follows.</summary>
+        public Subdivisions Subdivisions { get; }
+
+        public ShapeVoxels(int resolution, float voxelMargin, int[] coords, float[] features, int channels,
+            Subdivisions subdivisions = null) {
             Resolution = resolution;
             VoxelMargin = voxelMargin;
             Coords = coords;
             Features = features;
             Channels = channels;
+            Subdivisions = subdivisions;
         }
     }
 }

@@ -104,7 +104,36 @@ namespace Doji.AI.Blip3D {
             }
             using var coords = Coords(voxels);
             return await SampleAsync(record, noise, p, RescaleStd.Population,
-                (x, t, cond) => StructuredLatentFlow.ExecuteAsync(x, coords, t, cond, sync), callback, sync);
+                (x, t, cond) => StructuredLatentFlow.ExecuteAsync(x, coords, t, cond, sync: sync), callback, sync);
+        }
+
+        /// <summary>
+        /// Samples the texture latent of the voxels of <paramref name="voxels"/> on their shape, as blip3d's
+        /// <c>sample_tex</c> does: the flow reads the noisy texture latent and the shape latent, with the guidance of
+        /// the shape stage.
+        /// </summary>
+        /// <param name="voxels">The occupied cells, in the order of the rows of <paramref name="shape"/>.</param>
+        /// <param name="shape">The normalized shape latent of <see cref="SampleShapeAsync"/>, (1, voxels, shape
+        /// channels). blip3d normalizes the raw shape latent again with the texture flow's statistics of it, which are
+        /// those of the shape flow, so it is the shape flow's output as it is. Not changed.</param>
+        /// <param name="noise">The starting texture latent, (1, voxels, channels). Not changed.</param>
+        /// <param name="callback">Called after each step with the step index and the latent, which the sampler owns.</param>
+        /// <returns>The normalized texture latent at t = 0, (1, voxels, channels). The caller owns it.</returns>
+        public async Task<Tensor<float>> SampleTextureAsync(ConditionRecord record, VoxelGrid voxels, Tensor<float> shape,
+            Tensor<float> noise, StageParams p, Action<int, Tensor<float>> callback = null, bool sync = false) {
+            if (Config.Kind != TowerKind.Texture) {
+                throw new InvalidOperationException($"The {Config.Kind} tower is not the texture tower.");
+            }
+            if (noise.shape.rank != 3 || noise.shape[1] != voxels.Count || noise.shape[2] != Config.OutChannels) {
+                throw new ArgumentException($"The noise must be (1, {voxels.Count}, {Config.OutChannels}), not {noise.shape}.", nameof(noise));
+            }
+            int shapeChannels = Config.InChannels - Config.OutChannels;
+            if (shape.shape.rank != 3 || shape.shape[1] != voxels.Count || shape.shape[2] != shapeChannels) {
+                throw new ArgumentException($"The shape latent must be (1, {voxels.Count}, {shapeChannels}), not {shape.shape}.", nameof(shape));
+            }
+            using var coords = Coords(voxels);
+            return await SampleAsync(record, noise, p, RescaleStd.Population,
+                (x, t, cond) => StructuredLatentFlow.ExecuteAsync(x, coords, t, cond, shape, sync), callback, sync);
         }
 
         /// <summary>The (i, j, k) of each cell as float, (N, 3).</summary>

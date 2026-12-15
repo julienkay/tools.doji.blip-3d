@@ -11,14 +11,18 @@ namespace Doji.AI.Blip3D.Tests {
         /// each triangle shaded by its normal against a light from the upper left, to <paramref name="path"/>.
         /// </summary>
         public static void Render(Mesh source, string path, int size = 768) {
-            // A copy with the shading in the vertex colors, which Sprites/Default draws without any lights.
+            // A copy with the shading in the vertex colors, which Sprites/Default draws without any lights. A mesh with
+            // vertex colors (the base color of the texture decoder) keeps them under the shading.
             var mesh = Object.Instantiate(source);
             var normals = mesh.normals;
+            var albedo = source.colors;
+            bool colored = albedo.Length == normals.Length;
             var colors = new Color[normals.Length];
             var light = new Vector3(-0.4f, 0.8f, -0.45f).normalized;
             for (int i = 0; i < normals.Length; i++) {
                 float shade = 0.3f + 0.7f * Mathf.Max(0f, Vector3.Dot(normals[i], light));
-                colors[i] = new Color(0.85f * shade, 0.8f * shade, 0.7f * shade, 1f);
+                var a = colored ? albedo[i] : new Color(0.85f, 0.8f, 0.7f);
+                colors[i] = new Color(a.r * shade, a.g * shade, a.b * shade, 1f);
             }
             mesh.colors = colors;
 

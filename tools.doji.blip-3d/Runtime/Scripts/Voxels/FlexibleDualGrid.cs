@@ -80,21 +80,40 @@ namespace Doji.AI.Blip3D {
         /// <summary>
         /// A Unity mesh of <paramref name="voxels"/>, with only the vertices that a triangle uses.
         /// </summary>
-        public static Mesh ToMesh(ShapeVoxels voxels) {
+        /// <param name="texture">If not null, the attributes of the voxels from the <see cref="TextureDecoder"/>, which
+        /// followed <paramref name="voxels"/>. Each vertex gets those of its voxel: base color and alpha as the vertex
+        /// color, metallic and roughness as the second UV channel (TEXCOORD1), all clamped to [0, 1].</param>
+        public static Mesh ToMesh(ShapeVoxels voxels, TextureVoxels texture = null) {
+            if (texture != null && texture.Count != voxels.Count) {
+                throw new ArgumentException($"The texture voxels ({texture.Count}) are not those of the shape ({voxels.Count}).", nameof(texture));
+            }
             var (vertices, triangles) = Extract(voxels);
             var remap = new int[vertices.Length];
             Array.Fill(remap, -1);
             var used = new List<Vector3>();
+            var colors = texture != null ? new List<Color>() : null;
+            var pbr = texture != null ? new List<Vector2>() : null;
             for (int i = 0; i < triangles.Length; i++) {
                 int v = triangles[i];
                 if (remap[v] < 0) {
                     remap[v] = used.Count;
                     used.Add(vertices[v]);
+                    if (texture != null) {
+                        int row = v * texture.Channels;
+                        float[] f = texture.Features;
+                        colors.Add(new Color(Mathf.Clamp01(f[row]), Mathf.Clamp01(f[row + 1]), Mathf.Clamp01(f[row + 2]),
+                            Mathf.Clamp01(f[row + 5])));
+                        pbr.Add(new Vector2(Mathf.Clamp01(f[row + 3]), Mathf.Clamp01(f[row + 4])));
+                    }
                 }
                 triangles[i] = remap[v];
             }
             var mesh = new Mesh { indexFormat = used.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
             mesh.SetVertices(used);
+            if (texture != null) {
+                mesh.SetColors(colors);
+                mesh.SetUVs(1, pbr);
+            }
             mesh.SetTriangles(triangles, 0);
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();

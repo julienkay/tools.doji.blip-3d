@@ -63,8 +63,8 @@ namespace Doji.AI.Blip3D.Tests {
         public void Decode_MatchesTrellis2([ValueSource(nameof(Backends))] BackendType backend, [ValueSource(nameof(Files))] string file) {
             using var decoder = Open(backend, file);
             using var latent = TestUtils.LoadTensor("tiny_shape_dec_latent", new TensorShape(1, Voxels().Count, Channels));
-            var counts = new List<int>();
-            var output = decoder.DecodeAsync(latent, Voxels(), sync: true, subdivisions: counts).Result;
+            var output = decoder.DecodeAsync(latent, Voxels(), sync: true).Result;
+            var counts = output.Subdivisions.Counts;
             var expectedCounts = Enumerable.Range(0, 3)
                 .Select(i => TestUtils.LoadFromFile($"tiny_shape_dec_subdiv_{i}").Count(v => v > 0)).ToArray();
             Assert.That(counts, Is.EqualTo(expectedCounts));

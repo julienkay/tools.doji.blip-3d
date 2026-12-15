@@ -239,12 +239,15 @@ namespace Doji.AI.Blip3D {
             }
             var graph = new FunctionalGraph();
             var w = new GgufWeights(file, graph);
-            var x = graph.AddInput<float>(new DynamicTensorShape(1, -1, config.InChannels), "x");
+            // The texture flow reads the noisy texture latent and, after it, the shape latent of the same voxels.
+            bool texture = config.Kind == TowerKind.Texture;
+            var x = graph.AddInput<float>(new DynamicTensorShape(1, -1, texture ? config.OutChannels : config.InChannels), "x");
+            var shape = texture ? graph.AddInput<float>(new DynamicTensorShape(1, -1, config.InChannels - config.OutChannels), "shape") : null;
             var coords = graph.AddInput<float>(new DynamicTensorShape(-1, 3), "coords");
             var t = graph.AddInput<float>(new DynamicTensorShape(1), "t");
             var cond = graph.AddInput<float>(new DynamicTensorShape(-1, -1, config.CondChannels), "cond");
 
-            var h = Linear(w, x, "flow.input_layer");
+            var h = Linear(w, texture ? F.Concat(new[] { x, shape }, -1) : x, "flow.input_layer");
             h += cond[.., ..1, ..1] * 0f;
             var (cos, sin) = Rope(coords, config.HeadDim);
             h = Blocks(w, config, h, t, cond, cos, sin);

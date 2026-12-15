@@ -7,27 +7,30 @@ using F = Unity.InferenceEngine.Functional;
 namespace Doji.AI.Blip3D {
 
     /// <summary>
-    /// TRELLIS.2's shape decoder (<c>FlexiDualGridVaeDecoder</c>, <c>shape_dec_next_dc_f16c32_fp16</c> of
-    /// TRELLIS.2-4B, converted by tools/convert_shape_decoder.py) in a GGUF file, with the tensor names of the
-    /// checkpoint, as one graph per resolution level.
+    /// TRELLIS.2's sparse U-Net decoders (<c>SparseUnetVaeDecoder</c>) in a GGUF file, with the tensor names of the
+    /// checkpoint, as one graph per resolution level: the shape decoder (<c>FlexiDualGridVaeDecoder</c>,
+    /// <c>shape_dec_next_dc_f16c32_fp16</c> of TRELLIS.2-4B) and the texture decoder
+    /// (<c>tex_dec_next_dc_f16c32_fp16</c>), converted by tools/convert_shape_decoder.py.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The decoder is a sparse U-Net: level i runs <c>blocks.i.j</c> (ConvNeXt blocks: a submanifold 3 x 3 x 3
-    /// convolution, a LayerNorm and an MLP) on the voxels of a grid of R 2^i, then a <c>SparseResBlockC2S3d</c>
-    /// splits each voxel into the children of its 2 x 2 x 2 cell that <c>to_subdiv</c> predicts. Which children exist
-    /// is known only after the level runs, so the split happens between the graphs: level i outputs the logits of the
-    /// children (<c>subdiv</c>), the first convolution of the split (<c>parent</c>, 8 C' channels per voxel) and its
-    /// input (<c>skip</c>); the caller picks the children and level i + 1 gathers their channels.
+    /// Level i runs <c>blocks.i.j</c> (ConvNeXt blocks: a submanifold 3 x 3 x 3 convolution, a LayerNorm and an MLP) on
+    /// the voxels of a grid of R 2^i, then a <c>SparseResBlockC2S3d</c> splits each voxel into some children of its
+    /// 2 x 2 x 2 cell. The shape decoder predicts which children exist (<c>to_subdiv</c>); the texture decoder takes the
+    /// shape decoder's choice. Which children exist is known only after the level runs, so the split happens between
+    /// the graphs: level i outputs the logits of the children (<c>subdiv</c>, shape decoder only), the first
+    /// convolution of the split (<c>parent</c>, 8 C' channels per voxel) and its input (<c>skip</c>); the caller picks
+    /// the children and level i + 1 gathers their channels.
     /// </para>
     /// <para>
-    /// The file also holds <c>latent_mean</c> and <c>latent_std</c>, the normalization of the shape latent of the
-    /// TRELLIS.2 flow: level 0 takes the latent that the flow samples and de-normalizes it.
+    /// The file also holds <c>latent_mean</c> and <c>latent_std</c>, the normalization of the latent of the TRELLIS.2
+    /// flow that the decoder decodes: level 0 takes the latent that the flow samples and de-normalizes it.
     /// </para>
     /// </remarks>
-    internal static class ShapeDecoderGguf {
+    internal static class SparseDecoderGguf {
 
-        public const string Architecture = "trellis2_shape_dec";
+        public const string ShapeArchitecture = "trellis2_shape_dec";
+        public const string TextureArchitecture = "trellis2_tex_dec";
 
         /// <summary>The epsilon of the norms of the blocks (<c>LayerNorm32</c> with eps 1e-6).</summary>
         private const float BlockEps = 1e-6f;
@@ -37,6 +40,9 @@ namespace Doji.AI.Blip3D {
 
         /// <summary>The structure of a decoder: the channels and blocks of each level.</summary>
         public sealed class Config {
+            /// <summary>Whether the decoder predicts its subdivisions (the shape decoder) or takes them (the texture
+            /// decoder).</summary>
+            public bool PredictsSubdivision;
             /// <summary>The side of the grid of the output voxels.</summary>
             public int Resolution;
             /// <summary>The range of the dual vertices around their voxel, <c>voxel_margin</c>.</summary>
@@ -55,8 +61,9 @@ namespace Doji.AI.Blip3D {
         }
 
         public static Config ReadConfig(GgufFile file) {
-            if (file.Architecture != Architecture) {
-                throw new ArgumentException($"{file.Path} holds no TRELLIS.2 shape decoder (general.architecture is {file.Architecture ?? "missing"}).");
+            string architecture = file.Architecture;
+            if (architecture != ShapeArchitecture && architecture != TextureArchitecture) {
+                throw new ArgumentException($"{file.Path} holds no TRELLIS.2 shape or texture decoder (general.architecture is {architecture ?? "missing"}).");
             }
             bool Has(string name) => file.ContainsTensor(name);
             int Rows(string name) => checked((int)file.GetTensor(name).Shape[0]);
@@ -76,9 +83,15 @@ namespace Doji.AI.Blip3D {
                 }
                 c = Rows(up + "conv2.weight");
             }
+            bool predicts = Has($"blocks.0.{blocks[0]}.to_subdiv.weight");
+            if (predicts != (architecture == ShapeArchitecture)) {
+                throw new ArgumentException(predicts ? $"{file.Path}: a texture decoder that predicts its subdivisions."
+                    : $"{file.Path}: a shape decoder that does not predict its subdivisions.");
+            }
             return new Config {
-                Resolution = file.GetValue<int>(Architecture + ".resolution"),
-                VoxelMargin = file.GetValue(Architecture + ".voxel_margin", 0.5f),
+                PredictsSubdivision = predicts,
+                Resolution = file.GetValue<int>(architecture + ".resolution"),
+                VoxelMargin = file.GetValue(architecture + ".voxel_margin", 0.5f),
                 LatentChannels = checked((int)file.GetTensor("from_latent.weight").Shape[1]),
                 OutChannels = Rows("output_layer.weight"),
                 Channels = channels.ToArray(),
@@ -90,11 +103,13 @@ namespace Doji.AI.Blip3D {
         /// The graph of level <paramref name="level"/>.
         /// </summary>
         /// <remarks>
-        /// Level 0 has the inputs <c>latent</c> (N, latent channels), the normalized shape latent, and <c>coords</c>
+        /// Level 0 has the inputs <c>latent</c> (N, latent channels), the normalized latent, and <c>coords</c>
         /// (N, 3) int. A later level has the inputs <c>parent</c> and <c>skip</c> of the level before, <c>index</c> (M)
         /// int, the child of each new voxel (parent voxel * 8 + child, the child's offset in the cell being
         /// (child &amp; 1, child &gt;&gt; 1 &amp; 1, child &gt;&gt; 2 &amp; 1)), and <c>coords</c> (M, 3) int. The last level outputs
-        /// <c>out</c> (M, out channels); the others <c>subdiv</c> (N, 8), <c>parent</c> (N, 8 C') and <c>skip</c> (N, C).
+        /// <c>out</c> (M, out channels); the others <c>subdiv</c> (N, 8) if the decoder predicts its subdivisions,
+        /// <c>parent</c> (N, 8 C') and <c>skip</c> (N, C). The texture decoder's <c>out</c> is the network's output
+        /// times 0.5 plus 0.5, as blip3d's <c>decode</c> takes it.
         /// </remarks>
         public static ModelFile BuildLevel(GgufFile file, Config config, int level) {
             var graph = new FunctionalGraph();
@@ -137,11 +152,14 @@ namespace Doji.AI.Blip3D {
                 h = ConvNeXt(w, h, neighbors, $"blocks.{level}.{j}.");
             }
             if (level == config.Levels - 1) {
-                graph.AddOutput(Linear(w, Norm(h, config.Channels[level], OutputEps, silu: false), "output_layer"), "out");
+                var output = Linear(w, Norm(h, config.Channels[level], OutputEps, silu: false), "output_layer");
+                graph.AddOutput(config.PredictsSubdivision ? output : output * 0.5f + 0.5f, "out");
                 return w.Compile();
             }
             string up = $"blocks.{level}.{config.Blocks[level]}.";
-            graph.AddOutput(Linear(w, h, up + "to_subdiv"), "subdiv");
+            if (config.PredictsSubdivision) {
+                graph.AddOutput(Linear(w, h, up + "to_subdiv"), "subdiv");
+            }
             graph.AddOutput(Conv(w, AffineNorm(w, h, up + "norm1", silu: true), neighbors, up + "conv1"), "parent");
             graph.AddOutput(h, "skip");
             return w.Compile();

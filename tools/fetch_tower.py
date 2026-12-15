@@ -12,6 +12,7 @@ import json
 import os
 import struct
 import sys
+import time
 
 from huggingface_hub import hf_hub_url
 
@@ -29,15 +30,23 @@ WEIGHTS = os.path.join(ROOT, ".cache", "weights")
 CHUNK = 64 << 20  # Neighbouring tensors are read in one request up to this size.
 
 
-def read_range(url, start, end):
-    """Bytes [start, end) of the file at url."""
+def read_range(url, start, end, attempts=5):
+    """Bytes [start, end) of the file at url. A dropped connection or a short read is retried, after a pause that
+    doubles each time."""
     headers = build_hf_headers()
     headers["Range"] = f"bytes={start}-{end - 1}"
-    response = get_session().get(url, headers=headers, follow_redirects=True, timeout=120)
-    response.raise_for_status()
-    if len(response.content) != end - start:
-        raise IOError(f"range {start}-{end} returned {len(response.content)} bytes")
-    return response.content
+    for attempt in range(attempts):
+        try:
+            response = get_session().get(url, headers=headers, follow_redirects=True, timeout=120)
+            response.raise_for_status()
+            if len(response.content) != end - start:
+                raise IOError(f"range {start}-{end} returned {len(response.content)} bytes")
+            return response.content
+        except Exception as e:  # httpx errors, short reads
+            if attempt == attempts - 1:
+                raise
+            print(f"\n  retrying range {start}-{end} after: {e}")
+            time.sleep(2 ** attempt)
 
 
 def header(url):

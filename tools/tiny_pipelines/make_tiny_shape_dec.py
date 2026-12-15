@@ -1,15 +1,19 @@
 """
-A tiny GGUF file and reference data for the shape decoder tests of tools.doji.blip-3d (TinyShapeDecoderTest.cs).
+Tiny GGUF files and reference data for the decoder tests of tools.doji.blip-3d (TinyShapeDecoderTest.cs,
+TinyTextureDecoderTest.cs).
 
   tiny_trellis2_shape_dec.gguf       a tiny random TRELLIS.2 FlexiDualGridVaeDecoder with the tensor names of
                                      shape_dec_next_dc_f16c32_fp16, and random latent statistics (latent_mean,
                                      latent_std), all float32
   tiny_trellis2_shape_dec_f16.gguf   the same with the matrices and convolutions in float16, as the real checkpoint
+  tiny_trellis2_tex_dec_f16.gguf     a tiny random TRELLIS.2 texture decoder (a SparseUnetVaeDecoder that takes its
+                                     subdivisions) with the tensor names of tex_dec_next_dc_f16c32_fp16, in float16
 
 The matrices and convolutions hold float16 values, so both files hold the same numbers and share the references.
 
 The references come from the upstream code (tools/upstream.py): the SparseUnetVaeDecoder of TRELLIS.2 on a blob of
-voxels, with its predicted subdivisions, and o_voxel's flexible_dual_grid_to_mesh on its output. The sparse convolutions
+voxels, with its predicted subdivisions, and o_voxel's flexible_dual_grid_to_mesh on its output; the texture decoder on
+the same voxels, guided by those subdivisions as blip3d's decode does. The sparse convolutions
 of TRELLIS.2 need flex_gemm and the mesh extraction o_voxel's CUDA hash map, which have no CPU build: stand-ins compute
 the same submanifold convolution (offset (a, b, c) of the (Co, 3, 3, 3, Ci) weight reads the voxel at
 (x + a - 1, y + b - 1, z + c - 1), as flex_gemm's neighbor map) and the same lookups with torch and a dict.
@@ -197,6 +201,43 @@ def main():
     ss.save_values("tiny_shape_dec_mesh_vertices", mesh_v)
     ss.save_values("tiny_shape_dec_mesh_faces", mesh_f.float())
     print(f"  mesh {mesh_v.shape[0]} vertices, {mesh_f.shape[0]} faces")
+
+    texture_decoder(out, unet, sparse, coords, subs)
+
+
+def texture_decoder(out, unet, sparse, coords, subs):
+    """The texture decoder: the levels of the shape decoder without to_subdiv, 6 outputs (blip3d's PBR_LAYOUT), its
+    own latent statistics, on the voxels of the shape decoder's reference with its subdivisions."""
+    generator = torch.Generator().manual_seed(2)
+    decoder = unet.SparseUnetVaeDecoder(6, DECODER["model_channels"], DECODER["latent_channels"], DECODER["num_blocks"],
+                                        DECODER["block_type"], DECODER["up_block_type"], DECODER["block_args"],
+                                        pred_subdiv=False).eval()
+    randomize(decoder, generator)
+    with torch.no_grad():
+        for p in decoder.parameters():
+            if p.ndim >= 2:
+                p.copy_(p.half().float())
+    decoder.requires_grad_(False)
+    channels = DECODER["latent_channels"]
+    mean = 0.5 * torch.randn(channels, generator=generator)
+    std = 1 + 0.5 * torch.rand(channels, generator=generator)
+    tensors = {name: p.detach().float().numpy() for name, p in decoder.state_dict().items()}
+    tensors["latent_mean"] = mean.numpy()
+    tensors["latent_std"] = std.numpy()
+    metadata = {"general.architecture": "trellis2_tex_dec", "general.name": "tiny-trellis2-tex-dec",
+                "trellis2_tex_dec.resolution": RESOLUTION}
+    print("tiny_trellis2_tex_dec_f16")
+    half = to_gguf({k: v.astype(np.float16) if v.ndim >= 2 else v for k, v in tensors.items()})
+    gguf.write_gguf(os.path.join(out, "tiny_trellis2_tex_dec_f16.gguf"), metadata, half)
+
+    latent = torch.randn(coords.shape[0], channels, generator=generator)
+    guide = [s.replace(s.feats) for s in subs]
+    with torch.no_grad():
+        h = decoder(sparse.SparseTensor(latent * std + mean, coords), guide_subs=guide) * 0.5 + 0.5
+    ss.save_values("tiny_tex_dec_latent", latent)
+    ss.save_values("tiny_tex_dec_out_coords", h.coords[:, 1:].float())
+    ss.save_values("tiny_tex_dec_out", h.feats)
+    print(f"  {h.feats.shape[0]} voxels, attributes in [{float(h.feats.min()):.2f}, {float(h.feats.max()):.2f}]")
 
 
 if __name__ == "__main__":
