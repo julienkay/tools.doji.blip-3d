@@ -47,7 +47,7 @@ So the converter reads only the needed tensors through range requests. The full 
 ## Weights: GGUF, as small as possible
 
 - One GGUF file per network, made by `tooling/` scripts from range reads of the upstream safetensors.
-- DiT linear weights (k = 1536, 1024 or 8192, all multiples of 256): try Q4_K first, then Q3_K and Q2_K. Choose the smallest type whose output passes the quality check below. Keep F16 for norms, modulation biases, the input and output layers and the timestep MLP.
+- DiT linear weights (k = 1536, 1024 or 8192, all multiples of 256): try Q4_K first, then Q3_K and Q2_K. Choose the smallest type whose output passes the quality check below. The shape tower uses Q8_0: Q4_K takes the same time per step and moves the latent too far (see "Speed and VRAM"). The sparse structure and texture towers use Q4_K. Keep F16 for norms, modulation biases, the input and output layers and the timestep MLP.
 - Qwen3-VL-2B: use an existing GGUF (Q4_K_M or smaller) if its tensors match; only the hidden states are needed, so drop the LM head.
 - DINOv3 and the decoders: Q8_0 for the linear and conv weights first. A 3³ sparse conv is a matmul with k = 27 x C_in, so BlockQuant applies.
 - Published to a Doji Hugging Face repository and listed in `model-hub-manifest.json`. The package reads each file with `Hub.GetFilePathAsync` and builds the graph with `ExternalWeights`. Model Hub downloads the files the first time and later updates.
@@ -56,7 +56,7 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
 
 ## Speed and VRAM
 
-- Load one stage at a time: encoders, then SS, then shape, then texture, then decoders. Release each worker before the next. Peak VRAM is then one flow (about 0.75 GB at Q4_K) plus activations.
+- Load one stage at a time: encoders, then SS, then shape, then texture, then decoders. Release each worker before the next. Peak VRAM is then one flow (about 0.75 GB for a tower in Q4_K, 1.4 GB for the shape tower in Q8_0) plus activations.
 - Self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens) compute their scores from int8 queries and keys: `ModelOptimizations.IntegerAttention` of sentis-utils, for heads of 128 channels. The cross attention K and V of the conditioning are computed in each step. Keeping them for a stage would take about 1.4 GB of VRAM and save little time.
 - CFG: run the conditional and unconditional passes as a batch of 2 only inside the guidance interval; outside, one pass.
 - TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation: `Fused.GatedAddLayerNorm` of sentis-utils adds each sublayer to the residual stream and runs the next modulated norm in one layer. `Attention.ProjectedHeads` makes the queries, keys and values from `to_qkv` in one layer each: bias, split, QK norm, RoPE and transpose.
@@ -70,16 +70,16 @@ Time of the shape flow with 6157 voxels and 1948 conditioning tokens, random inp
 | Float32 attention, separate layers | 9.9 s | 5.0 s |
 | Integer attention, `ProjectedHeads`, bounded queue | 4.1 s | 2.1 s |
 
-The shape stage of the typewriter picture went from 204 s to 88 s and the texture stage from 165 s to 73 s (24 steps, with the upload). A Q8_0 file takes the same time per step as Q4_K.
+The shape stage of the typewriter picture went from 204 s to 88 s and the texture stage from 165 s to 73 s (24 steps, with the upload). These stages ran with Q4_K towers. A Q8_0 file takes the same time per step as Q4_K. The shape flow above peaks at 3.7 GB of VRAM above idle with Q8_0 and 3.0 GB with Q4_K (`nvidia-smi`, one run each). The shape tower is therefore Q8_0.
 
 Error of the shape flow on the typewriter picture, against Q8_0 weights with float32 arithmetic (`RealFlowTest`). The velocity is the conditional one at t = 0.95, 0.7 and 0.3. The latent is the result of 24 steps from the same voxels and noise:
 
 | Weights | Attention | Velocity | Latent |
 |---|---|---|---|
-| Q8_0 | float32 | 1.0 %, 0.6 %, 1.1 % | (reference) |
-| Q8_0 | int8 scores | 1.0 %, 0.8 %, 1.2 % | 24 % |
-| Q4_K | float32 | 13.6 %, 8.4 %, 6.8 % | 99 % |
-| Q4_K | int8 scores | 13.4 %, 8.5 %, 7.0 % | 99 % |
+| Q8_0 | float32 | 1.1 %, 0.7 %, 1.1 % | (reference) |
+| Q8_0 | int8 scores | 1.2 %, 0.8 %, 1.3 % | 24 % |
+| Q4_K | float32 | 12.5 %, 8.2 %, 7.0 % | 99 % |
+| Q4_K | int8 scores | 12.8 %, 8.4 %, 7.1 % | 99 % |
 
 The velocities of all rows use integer matmuls; the latent reference does not. Guidance amplifies the error, so Q4_K weights give another typewriter than Q8_0 from the same noise. Integer attention adds little to that. One sample of each was inspected: the Q4_K sample with integer attention had a broken corner that the others did not have.
 

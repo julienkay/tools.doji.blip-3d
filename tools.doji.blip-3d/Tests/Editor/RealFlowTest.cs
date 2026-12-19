@@ -18,7 +18,7 @@ namespace Doji.AI.Blip3D.Tests {
     public class RealFlowTest {
 
         private const BackendType Backend = BackendType.GPUCompute;
-        private const string Q4 = "blip3d_shape_q4_k.gguf", Q8 = "blip3d_shape_q8_0.gguf";
+        private const string Q4 = "blip3d_shape_q4_k.gguf", Q8 = RealShapeTest.ShapeTowerFile;
         private const int Channels = 32;
 
         private static string InputsPath => Path.Combine(CacheFiles.Root, "real", RealImageTest.Picture + ".flow");
@@ -63,7 +63,7 @@ namespace Doji.AI.Blip3D.Tests {
                 if (voxels == null) {
                     Assert.Ignore("The sparse structure decoder is missing.");
                 }
-                using (var tower = Open(Q4)) {
+                using (var tower = Open(Q8)) {
                     var (pair, conditional) = SyncTask.Run(tower.Conditioning.ExecuteAsync(record, sync: true));
                     owned.Add(pair);
                     owned.Add(conditional);
@@ -169,7 +169,7 @@ namespace Doji.AI.Blip3D.Tests {
         }
 
         /// <summary>
-        /// Integer attention must add less error than the Q4_K weights, whose velocity is the one that the cascade uses.
+        /// Integer attention must add less error to the Q8_0 weights, which the cascade uses, than Q4_K weights do.
         /// </summary>
         [Test, Timeout(1800000)]
         public void IntegerAttention_AddsLessErrorThanTheWeights() {

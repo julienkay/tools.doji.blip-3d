@@ -1,7 +1,8 @@
 """Converts a fetched BLIP-3D tower (tools/fetch_tower.py) to one GGUF file for the package.
 
 Quantization:
-- The linear weights of the flow blocks: --type (Q4_K by default; Q8_0, Q6_K, Q3_K and Q2_K also work).
+- The linear weights of the flow blocks: --type. The default is Q8_0 for the shape tower, whose result moves far with
+  Q4_K, and Q4_K for the others. Q6_K, Q3_K and Q2_K also work.
 - The other linear weights (timestep MLP, shared adaLN, connector): Q8_0. They run once per step or once per
   generation and are small, so a higher precision costs little.
 - The input and output layers of the flow, norms, biases, the per-block modulation, RoPE norm gains and the code
@@ -65,8 +66,10 @@ def encode(array, qtype):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("tower", choices=sorted(RESOLUTION))
-    parser.add_argument("--type", default="Q4_K", choices=["Q8_0", "Q6_K", "Q4_K", "Q3_K", "Q2_K"])
+    parser.add_argument("--type", choices=["Q8_0", "Q6_K", "Q4_K", "Q3_K", "Q2_K"],
+                        help="default: Q8_0 for the shape tower, Q4_K for the others")
     args = parser.parse_args()
+    args.type = args.type or ("Q8_0" if args.tower == "shape" else "Q4_K")
     source = os.path.join(ROOT, ".cache", "weights", f"blip3d_{args.tower}_bf16.safetensors")
     tensors, source_meta = read_bf16(source)
     out_dir = os.path.join(ROOT, ".cache", "gguf")

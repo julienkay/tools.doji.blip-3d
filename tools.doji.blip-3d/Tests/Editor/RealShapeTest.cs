@@ -69,7 +69,7 @@ namespace Doji.AI.Blip3D.Tests {
         /// writes its mesh and GLB file to .cache/real.
         /// </summary>
         [UnityTest]
-        public IEnumerator Caption_GivesAShapeLatent([Values("blip3d_shape_q4_k.gguf")] string file) {
+        public IEnumerator Caption_GivesAShapeLatent([Values(ShapeTowerFile)] string file) {
             var (shape, texture) = Generate(Caption, () => {
                 using var encoder = QwenEncoder.FromSingleFile(QwenEncoder.DefaultModelId, QwenEncoder.DefaultFile, Backend);
                 return SyncTask.Run(encoder.EncodeTextAsync(Caption, sync: true));
@@ -86,7 +86,7 @@ namespace Doji.AI.Blip3D.Tests {
         /// files are there. <paramref name="name"/> names the files in .cache/real.
         /// </summary>
         internal static (ShapeVoxels shape, TextureVoxels texture) Generate(string name, System.Func<ConditionRecord> encode,
-            StageParams structureParams, StageParams textureParams, string file = "blip3d_shape_q4_k.gguf") {
+            StageParams structureParams, StageParams textureParams, string file = ShapeTowerFile) {
             string stem = "shape_" + name.Replace(' ', '_');
             var owned = new List<Tensor>();
             try {
@@ -136,6 +136,9 @@ namespace Doji.AI.Blip3D.Tests {
             }
         }
 
+        /// <summary>The shape tower in Q8_0. Q4_K is smaller and takes the same time, but it moves the latent far from that
+        /// of Q8_0 (see <see cref="RealFlowTest"/>).</summary>
+        internal const string ShapeTowerFile = "blip3d_shape_q8_0.gguf";
         private const string TextureTowerFile = "blip3d_tex_q4_k.gguf";
 
         /// <summary>
