@@ -18,6 +18,10 @@ namespace Doji.AI.Blip3D {
     /// </remarks>
     public sealed class Tower : IDisposable {
 
+        /// <summary>Whether the flows opened from now on compute attention scores from int8 queries and keys. For tests
+        /// that compare with float32 scores.</summary>
+        internal static bool IntegerAttention { get; set; } = true;
+
         public TowerConfig Config { get; }
         public Conditioning Conditioning { get; }
 

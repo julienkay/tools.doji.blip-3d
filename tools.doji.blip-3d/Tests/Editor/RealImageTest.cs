@@ -45,6 +45,21 @@ namespace Doji.AI.Blip3D.Tests {
             }
         }
 
+        /// <summary>The record of the picture. Its tensors go to <paramref name="owned"/>.</summary>
+        internal static ConditionRecord Encode(List<Tensor> owned) {
+            var image = LoadPicture();
+            using var encoder = new ConditionEncoder(
+                OpenHub(() => QwenEncoder.FromSingleFile(backend: Backend)),
+                OpenHub(() => QwenVisionEncoder.FromSingleFile(backend: Backend)),
+                OpenDino(DinoFile));
+            var watch = Stopwatch.StartNew();
+            var record = SyncTask.Run(encoder.EncodeImageAsync(image, sync: true));
+            Debug.Log($"Encoded the picture to {record.QwenTokens} Qwen and {record.DinoTokens} DINO tokens in {watch.ElapsedMilliseconds} ms (with the uploads)");
+            owned.Add(record.Qwen);
+            owned.Add(record.Dino);
+            return record;
+        }
+
         /// <summary>The error of each token (a row of <paramref name="channels"/> values) relative to its norm.</summary>
         private static double[] TokenErrors(float[] expected, float[] actual, int channels) {
             Assert.That(actual.Length, Is.EqualTo(expected.Length));
@@ -156,17 +171,7 @@ namespace Doji.AI.Blip3D.Tests {
         /// </summary>
         [UnityTest, Timeout(1800000)]
         public IEnumerator Picture_GivesATexturedMesh() {
-            var image = LoadPicture();
-            var (shape, texture) = RealShapeTest.Generate(Picture, () => {
-                using var encoder = new ConditionEncoder(
-                    OpenHub(() => QwenEncoder.FromSingleFile(backend: Backend)),
-                    OpenHub(() => QwenVisionEncoder.FromSingleFile(backend: Backend)),
-                    OpenDino(DinoFile));
-                var watch = Stopwatch.StartNew();
-                var record = SyncTask.Run(encoder.EncodeImageAsync(image, sync: true));
-                Debug.Log($"Encoded the picture to {record.QwenTokens} Qwen and {record.DinoTokens} DINO tokens in {watch.ElapsedMilliseconds} ms (with the uploads)");
-                return record;
-            }, StageParams.ImageSparseStructure, StageParams.ImageTexture);
+            var (shape, texture) = RealShapeTest.Generate(Picture, () => Encode(new List<Tensor>()), StageParams.ImageSparseStructure, StageParams.ImageTexture);
             if (shape == null) {
                 yield break;
             }

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Unity.InferenceEngine;
+using UnityEngine.Rendering;
 
 namespace Doji.AI.Blip3D {
 
@@ -69,27 +70,74 @@ namespace Doji.AI.Blip3D {
         /// task is complete when this method returns.
         /// </summary>
         /// <remarks>
-        /// The layers go to the GPU in parts of <see cref="LayersPerSubmission"/>. Without parts, Direct3D 12 gets one
-        /// run of a large flow (several seconds) as one submission, and Windows resets the GPU after about 2 seconds
-        /// (device removed, 887a0006).
+        /// The layers go to the GPU in parts, and at most <see cref="MaxPartsInFlight"/> parts wait there. Windows resets
+        /// the GPU when a part runs for about 2 seconds (device removed, 887a0006), and a long queue of parts keeps other
+        /// programs from the GPU. The number of layers in a part follows the time that the last parts took, because the
+        /// time of a layer grows with the square of the tokens.
         /// </remarks>
         protected async Task RunAsync(bool sync) {
             var worker = Worker;
-            _commandBuffer ??= new UnityEngine.Rendering.CommandBuffer { name = GetType().Name };
-            int layers = 0;
-            IEnumerator schedule = _commandBuffer.ScheduleInParts(worker,
-                () => ++layers % Math.Min(LayersPerSubmission, _layersPerFrame) == 0);
+            _commandBuffer ??= new CommandBuffer { name = GetType().Name };
+            bool bounded = _backend == BackendType.GPUCompute && UnityEngine.SystemInfo.supportsAsyncGPUReadback;
+            int layers = 0, inPart = 0;
+            IEnumerator schedule = _commandBuffer.ScheduleInParts(worker, () => {
+                layers++;
+                return ++inPart >= Math.Min(_layersPerPart, _layersPerFrame);
+            });
+            int yielded = 0;
             while (schedule.MoveNext()) {
-                if (!sync && layers % _layersPerFrame == 0) {
+                inPart = 0;
+                if (bounded) {
+                    await LimitPartsInFlight(sync);
+                }
+                if (!sync && layers - yielded >= _layersPerFrame) {
+                    yielded = layers;
                     await Task.Yield();
+                }
+            }
+            if (bounded) {
+                await LimitPartsInFlight(sync);
+            }
+        }
+
+        private const int MaxPartsInFlight = 2, MinLayersPerPart = 4, MaxLayersPerPart = 64;
+
+        /// <summary>The time of a part above which the next parts get fewer layers, and below which they get more.</summary>
+        private const double LongPart = 250, ShortPart = 80;
+
+        private int _layersPerPart = 16;
+        private readonly Queue<AsyncGPUReadbackRequest> _parts = new();
+        private UnityEngine.ComputeBuffer _fence;
+        private readonly System.Diagnostics.Stopwatch _partWatch = new();
+
+        /// <summary>
+        /// Marks the end of the part that was submitted last, and waits until fewer than <see cref="MaxPartsInFlight"/>
+        /// parts are before the GPU. A readback of a small buffer is done when the GPU reaches it.
+        /// </summary>
+        private async Task LimitPartsInFlight(bool sync) {
+            _fence ??= new UnityEngine.ComputeBuffer(1, 4);
+            _parts.Enqueue(AsyncGPUReadback.Request(_fence));
+            while (_parts.Count >= MaxPartsInFlight) {
+                var part = _parts.Dequeue();
+                if (sync) {
+                    part.WaitForCompletion();
+                } else {
+                    while (!part.done) {
+                        await Task.Yield();
+                    }
+                }
+                // With a part always waiting behind it, the time between two ends is the time of a part.
+                double milliseconds = _partWatch.Elapsed.TotalMilliseconds;
+                _partWatch.Restart();
+                if (milliseconds > LongPart) {
+                    _layersPerPart = Math.Max(MinLayersPerPart, _layersPerPart / 2);
+                } else if (milliseconds < ShortPart) {
+                    _layersPerPart = Math.Min(MaxLayersPerPart, _layersPerPart + 4);
                 }
             }
         }
 
-        /// <summary>The number of layers in one GPU submission.</summary>
-        private const int LayersPerSubmission = 64;
-
-        private UnityEngine.Rendering.CommandBuffer _commandBuffer;
+        private CommandBuffer _commandBuffer;
 
         /// <summary>
         /// Runs the model on the inputs set with <see cref="SetInput"/> and waits for the GPU after each layer, to
@@ -102,13 +150,13 @@ namespace Doji.AI.Blip3D {
             _file.EditModel(m => types.AddRange(m.layers.Select(l => l.GetType().Name)));
             var fence = new UnityEngine.ComputeBuffer(1, 4);
             var totals = new Dictionary<string, (double, int)>();
-            _commandBuffer ??= new UnityEngine.Rendering.CommandBuffer { name = GetType().Name };
+            _commandBuffer ??= new CommandBuffer { name = GetType().Name };
             try {
                 IEnumerator schedule = _commandBuffer.ScheduleInParts(worker, () => true);
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 int i = 0;
                 while (schedule.MoveNext()) {
-                    UnityEngine.Rendering.AsyncGPUReadback.Request(fence).WaitForCompletion();
+                    AsyncGPUReadback.Request(fence).WaitForCompletion();
                     string type = i < types.Count ? types[i] : "?";
                     if (watch.Elapsed.TotalMilliseconds > 300) {
                         UnityEngine.Debug.Log($"Layer {i} ({type}) took {watch.Elapsed.TotalMilliseconds:F0} ms");
@@ -132,6 +180,9 @@ namespace Doji.AI.Blip3D {
             _worker = null;
             _commandBuffer?.Release();
             _commandBuffer = null;
+            _parts.Clear();
+            _fence?.Release();
+            _fence = null;
         }
 
         public virtual void Dispose() {

@@ -18,7 +18,7 @@ namespace Doji.AI.Blip3D {
         }
 
         /// <summary>Reshapes move their buffer instead of copying it, where they are its last reader.</summary>
-        protected override ModelOptimizations Optimizations => new ModelOptimizations { ZeroCopyReshape = true };
+        protected override ModelOptimizations Optimizations => new ModelOptimizations { ZeroCopyReshape = true, IntegerAttention = Tower.IntegerAttention };
 
         /// <param name="x">The features of the voxels, (1, N, channels).</param>
         /// <param name="coords">The (i, j, k) of each voxel as float, (N, 3).</param>
@@ -44,5 +44,9 @@ namespace Doji.AI.Blip3D {
             await RunAsync(sync);
             return Worker.PeekOutput("velocity") as Tensor<float>;
         }
+
+        /// <summary>Times each layer type of one run on the inputs of the last <see cref="ExecuteAsync"/> (see
+        /// <see cref="ModelRunner.ProfileLayers"/>).</summary>
+        internal System.Collections.Generic.List<(string Layer, double Milliseconds, int Count)> Profile() => ProfileLayers();
     }
 }

@@ -57,10 +57,31 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
 ## Speed and VRAM
 
 - Load one stage at a time: encoders, then SS, then shape, then texture, then decoders. Release each worker before the next. Peak VRAM is then one flow (about 0.75 GB at Q4_K) plus activations.
-- Flash attention for self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens). Compute the cross attention K and V of the conditioning once per stage, not once per step.
+- Self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens) compute their scores from int8 queries and keys: `ModelOptimizations.IntegerAttention` of sentis-utils, for heads of 128 channels. The cross attention K and V of the conditioning are computed in each step. Keeping them for a stage would take about 1.4 GB of VRAM and save little time.
 - CFG: run the conditional and unconditional passes as a batch of 2 only inside the guidance interval; outside, one pass.
-- TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation: `Fused.GatedAddLayerNorm` of sentis-utils adds each sublayer to the residual stream and runs the next modulated norm in one layer. RoPE runs as `Attention.ApplyRotaryPosEmb` with neighbor pairs.
+- TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation: `Fused.GatedAddLayerNorm` of sentis-utils adds each sublayer to the residual stream and runs the next modulated norm in one layer. `Attention.ProjectedHeads` makes the queries, keys and values from `to_qkv` in one layer each: bias, split, QK norm, RoPE and transpose.
+- `ModelRunner` sends a run to the GPU in parts and lets at most two parts wait there. A long queue of steps once ended in a GPU reset (887a0006) during the shape stage. Since the limit, the same stage has run without one. The cause of the reset is not proven.
 - Sparse conv: `SparseConv` of sentis-utils, an implicit GEMM that reads the neighbours through a map built once per resolution level on the GPU. The shape decoder reaches hundreds of thousands of voxels at 512³ (357336 for the test chair) without a dispatch warning.
+
+Time of the shape flow with 6157 voxels and 1948 conditioning tokens, random inputs, Q4_K (2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1):
+
+| | Guided step (batch 2) | Step without guidance |
+|---|---|---|
+| Float32 attention, separate layers | 9.9 s | 5.0 s |
+| Integer attention, `ProjectedHeads`, bounded queue | 4.1 s | 2.1 s |
+
+The shape stage of the typewriter picture went from 204 s to 88 s and the texture stage from 165 s to 73 s (24 steps, with the upload). A Q8_0 file takes the same time per step as Q4_K.
+
+Error of the shape flow on the typewriter picture, against Q8_0 weights with float32 arithmetic (`RealFlowTest`). The velocity is the conditional one at t = 0.95, 0.7 and 0.3. The latent is the result of 24 steps from the same voxels and noise:
+
+| Weights | Attention | Velocity | Latent |
+|---|---|---|---|
+| Q8_0 | float32 | 1.0 %, 0.6 %, 1.1 % | (reference) |
+| Q8_0 | int8 scores | 1.0 %, 0.8 %, 1.2 % | 24 % |
+| Q4_K | float32 | 13.6 %, 8.4 %, 6.8 % | 99 % |
+| Q4_K | int8 scores | 13.4 %, 8.5 %, 7.0 % | 99 % |
+
+The velocities of all rows use integer matmuls; the latent reference does not. Guidance amplifies the error, so Q4_K weights give another typewriter than Q8_0 from the same noise. Integer attention adds little to that. One sample of each was inspected: the Q4_K sample with integer attention had a broken corner that the others did not have.
 
 ## Order of work
 

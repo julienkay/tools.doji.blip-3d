@@ -261,9 +261,8 @@ namespace Doji.AI.Blip3D {
         /// </summary>
         /// <remarks>
         /// The output of each sublayer waits, before its bias and gate, until the norm of the next sublayer, which
-        /// adds it to the residual stream in the same layer (<see cref="Fused.GatedAddLayerNorm"/>). The queries and
-        /// keys of the self attention get RoPE and their transpose in one layer
-        /// (<see cref="Attention.ApplyRotaryPosEmb"/>).
+        /// adds it to the residual stream in the same layer (<see cref="Fused.GatedAddLayerNorm"/>). The queries, keys
+        /// and values get their bias, norm, RoPE and transpose in one layer (<see cref="Attention.ProjectedHeads"/>).
         /// </remarks>
         private static FunctionalTensor Blocks(GgufWeights w, TowerConfig config, FunctionalTensor h, FunctionalTensor t,
             FunctionalTensor cond, FunctionalTensor cos, FunctionalTensor sin) {
@@ -281,9 +280,11 @@ namespace Doji.AI.Blip3D {
 
             var ones = Ones(d);
             var zeros = Zeros(d);
-            var headOnes = Ones(headDim);
-            // MultiHeadRMSNorm: F.normalize(x) * gamma * sqrt(head size), which is RMSNorm with gamma.
-            FunctionalTensor HeadNorm(FunctionalTensor x, string name) => F.RMSNorm(x, headOnes, 1e-12f) * w.Weight(name);
+            // One part of a joint projection as (B, heads, tokens, head size). The norm is TRELLIS.2's MultiHeadRMSNorm:
+            // F.normalize(x) * gamma * sqrt(head size), which is RMSNorm with gamma.
+            FunctionalTensor Heads(FunctionalTensor x, string linear, int part, int parts, string norm = null,
+                FunctionalTensor ropeCos = null, FunctionalTensor ropeSin = null) =>
+                Attention.ProjectedHeads(x, w.Weight(linear + ".bias"), part, parts, heads, norm == null ? null : w.Weight(norm), ropeCos, ropeSin);
 
             // The output of the last sublayer before its bias and gate, which the next norm adds to h.
             FunctionalTensor pending = null, pendingBias = null, pendingGate = null;
@@ -309,20 +310,22 @@ namespace Doji.AI.Blip3D {
 
                 // Self attention with QK RMSNorm and RoPE.
                 var n = AddAndNorm(Chunk(1) + 1f, Chunk(0), BlockEps);
-                var qkv = Linear(w, n, p + "self_attn.to_qkv").Reshape(new[] { 0, 0, 3, heads, headDim });
-                var q = Attention.ApplyRotaryPosEmb(HeadNorm(qkv[.., .., 0], p + "self_attn.q_rms_norm.gamma"), cos, sin, interleaved: true);
-                var k = Attention.ApplyRotaryPosEmb(HeadNorm(qkv[.., .., 1], p + "self_attn.k_rms_norm.gamma"), cos, sin, interleaved: true);
-                var v = qkv[.., .., 2];
-                var o = Attention.ScaledDotProductAttention(q, k, v.Transpose(1, 2), null, scale, mergeHeads: true);
+                string linear = p + "self_attn.to_qkv";
+                var qkv = w.MatMul(n, linear + ".weight");
+                var q = Heads(qkv, linear, 0, 3, p + "self_attn.q_rms_norm.gamma", cos, sin);
+                var k = Heads(qkv, linear, 1, 3, p + "self_attn.k_rms_norm.gamma", cos, sin);
+                var v = Heads(qkv, linear, 2, 3);
+                var o = Attention.ScaledDotProductAttention(q, k, v, null, scale, mergeHeads: true);
                 Pend(o, p + "self_attn.to_out", Chunk(2));
 
                 // Cross attention to the conditioning, with QK RMSNorm, no modulation.
                 n = AddAndNorm(w.Weight(p + "norm2.weight"), w.Weight(p + "norm2.bias"), BlockEps);
-                q = HeadNorm(Linear(w, n, p + "cross_attn.to_q").Reshape(new[] { 0, 0, heads, headDim }), p + "cross_attn.q_rms_norm.gamma");
-                var kv = Linear(w, cond, p + "cross_attn.to_kv").Reshape(new[] { 0, -1, 2, heads, headDim });
-                k = HeadNorm(kv[.., .., 0], p + "cross_attn.k_rms_norm.gamma");
-                v = kv[.., .., 1];
-                o = Attention.ScaledDotProductAttention(q.Transpose(1, 2), k.Transpose(1, 2), v.Transpose(1, 2), null, scale, mergeHeads: true);
+                q = Heads(w.MatMul(n, p + "cross_attn.to_q.weight"), p + "cross_attn.to_q", 0, 1, p + "cross_attn.q_rms_norm.gamma");
+                linear = p + "cross_attn.to_kv";
+                var kv = w.MatMul(cond, linear + ".weight");
+                k = Heads(kv, linear, 0, 2, p + "cross_attn.k_rms_norm.gamma");
+                v = Heads(kv, linear, 1, 2);
+                o = Attention.ScaledDotProductAttention(q, k, v, null, scale, mergeHeads: true);
                 Pend(o, p + "cross_attn.to_out", ones);
 
                 // Feedforward.

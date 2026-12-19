@@ -24,6 +24,47 @@ namespace Doji.AI.Blip3D.Tests {
             Tower.FromGguf(CacheFiles.Path("gguf", file, "tools/fetch_tower.py shape, then tools/convert_tower.py shape --type <type>"), Backend);
 
         /// <summary>
+        /// The time of one velocity call of the shape flow at the size of a picture of a detailed object: 6157 voxels and
+        /// 1948 conditioning tokens, with the CFG pair (batch 2) and without, then the GPU time of each layer type.
+        /// </summary>
+        [Explicit("Profiling: long runs on random inputs.")]
+        [Test, Timeout(1800000)]
+        public void Flow_Profile([Values("blip3d_shape_q4_k.gguf", "blip3d_shape_q8_0.gguf")] string file, [Values] bool integerAttention) {
+            const int voxels = 6157, tokens = 1948;
+            bool before = Tower.IntegerAttention;
+            Tower.IntegerAttention = integerAttention;
+            try {
+                Profile(file, voxels, tokens, integerAttention);
+            } finally {
+                Tower.IntegerAttention = before;
+            }
+        }
+
+        private static void Profile(string file, int voxels, int tokens, bool integerAttention) {
+            using var tower = OpenShape(file);
+            using var x = new Tensor<float>(new TensorShape(1, voxels, ShapeChannels), RealSparseStructureTest.Gaussian(voxels * ShapeChannels, 0));
+            using var t = new Tensor<float>(new TensorShape(1), new[] { 700f });
+            using var coords = new Tensor<float>(new TensorShape(voxels, 3),
+                Enumerable.Range(0, voxels).SelectMany(i => new[] { (float)(i / 1024), i / 32 % 32, i % 32 }).ToArray());
+            foreach (int batch in new[] { 2, 1 }) {
+                using var cond = new Tensor<float>(new TensorShape(batch, tokens, tower.Config.CondChannels),
+                    RealSparseStructureTest.Gaussian(batch * tokens * tower.Config.CondChannels, 1));
+                var times = new List<long>();
+                // The first run uploads the weights and compiles the kernels.
+                for (int i = 0; i < 4; i++) {
+                    var watch = Stopwatch.StartNew();
+                    float[] v = SyncTask.Run(tower.StructuredLatentFlow.ExecuteAsync(x, coords, t, cond, sync: true)).DownloadToArray();
+                    times.Add(watch.ElapsedMilliseconds);
+                    Assert.That(v.All(float.IsFinite));
+                }
+                Debug.Log($"PROFILE {file}, integer attention {integerAttention}, batch {batch}: runs of {string.Join(", ", times)} ms");
+                var layers = tower.StructuredLatentFlow.Profile();
+                Debug.Log($"PROFILE batch {batch} by layer, total {layers.Sum(l => l.Milliseconds):F0} ms:\n" +
+                    string.Join("\n", layers.Select(l => $"  {l.Layer}: {l.Milliseconds:F1} ms in {l.Count} layers")));
+            }
+        }
+
+        /// <summary>
         /// The whole text-to-3D cascade on the caption. Saves the decoded voxels for <see cref="RealMeshTest"/>, then
         /// writes its mesh and GLB file to .cache/real.
         /// </summary>
@@ -168,7 +209,7 @@ namespace Doji.AI.Blip3D.Tests {
         /// there, and writes the mesh to .cache/real as a Wavefront OBJ file and a PNG picture. Returns the decoder's
         /// output, or null without the file.
         /// </summary>
-        private static ShapeVoxels DecodeShape(Tensor<float> latent, VoxelGrid voxels, string file, string decoderFile) {
+        internal static ShapeVoxels DecodeShape(Tensor<float> latent, VoxelGrid voxels, string file, string decoderFile) {
             string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", decoderFile);
             if (!System.IO.File.Exists(path)) {
                 Debug.Log($"{path} is missing: not decoded. Run tools/convert_shape_decoder.py.");
