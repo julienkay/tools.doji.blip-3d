@@ -63,7 +63,7 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
 ## Speed and VRAM
 
 - Load one stage at a time: encoders, then SS, then shape, then texture, then decoders. Release each worker before the next. Peak VRAM is then one flow (about 0.75 GB for a tower in Q4_K, 1.4 GB for the shape tower in Q8_0) plus activations.
-- Self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens) compute their scores from int8 queries and keys: `ModelOptimizations.IntegerAttention` of sentis-utils, for heads of 128 channels. The cross attention K and V of the conditioning are computed in each step. Keeping them for a stage would take about 1.4 GB of VRAM and save little time.
+- Self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens) compute with int8 queries, keys and values: `ModelOptimizations.IntegerAttention` of sentis-utils, for heads of 128 channels. The cross attention K and V of the conditioning are computed in each step. Keeping them for a stage would take about 1.4 GB of VRAM and save little time.
 - CFG: run the conditional and unconditional passes as a batch of 2 only inside the guidance interval; outside, one pass. Above 8192 voxels (`Tower.MaxPairVoxels`) the two passes run one after the other, which takes half the memory for the activations.
 - TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation: `Fused.GatedAddLayerNorm` of sentis-utils adds each sublayer to the residual stream and runs the next modulated norm in one layer. `Attention.ProjectedHeads` makes the queries, keys and values from `to_qkv` in one layer each: bias, split, QK norm, RoPE and transpose.
 - `ModelRunner` sends a run to the GPU in parts and lets at most two parts wait there. A long queue of steps once ended in a GPU reset (887a0006) during the shape stage. Since the limit, the same stage has run without one. The cause of the reset is not proven.
@@ -91,6 +91,15 @@ Error of the shape flow on the typewriter picture, against Q8_0 weights with flo
 
 The velocities of all rows use integer matmuls; the latent reference does not. Guidance amplifies the error, so Q4_K weights give another typewriter than Q8_0 from the same noise. Integer attention adds little to that. One sample of each was inspected: the Q4_K sample with integer attention had a broken corner that the others did not have.
 
+The table is from before the values of the attention were int8, too. With int8 values, the velocity of the Q8_0 weights differs by 1.2 %, 0.8 % and 1.3 %. The latents of both kernels against float32, sampled in one process from the same noise:
+
+| Noise | int8 scores, float32 values | int8 scores and values |
+|---|---|---|
+| Seed 1 | 28 % | 31 % |
+| Seed 2 | 26 % | 27 % |
+
+The decoded meshes were inspected: with seed 2, the mesh of each kernel had an opening in the back, in different places. Compare latents only within one run of a test: the float32 sample changed between two versions of the code, and the cause was not looked for.
+
 The same comparison for the texture stage, on the shape of the typewriter picture (`RealFlowTest.TextureLatents_OfEachVariant`, one sample each). The color column is the mean absolute difference of red, green and blue, which go from 0 to 1:
 
 | Weights | Attention | Noise | Latent | Color | Metallic | Roughness |
@@ -112,7 +121,15 @@ The 1024³ stages on the typewriter picture (`RealCascadeTest.Picture_GivesA1024
 | Texture decoder, float16 | 61 s | |
 | Mesh, remesh, simplify, unwrap, bake (CPU) | 121 s | |
 
-A guided step of the shape flow takes about 51 s. Integer attention takes about 81 % of the GPU time of a pass, and its time grows with the square of the voxels. The upsampling from 6151 voxels at 32³ took 14 s with the upload of the weights.
+The flow times are from before the values of the attention were int8, too. A guided step is two passes, and took about 51 s. One pass of the shape flow on the sampled latent mixed with noise (`RealCascadeTest.Attention_OfEachKernel`, same machine and date, the mean of t = 0.95, 0.7 and 0.3):
+
+| Attention | 14890 voxels | 29780 voxels |
+|---|---|---|
+| Float32 | 20.6 s | not run |
+| int8 scores, float32 values | 8.4 s | 25.7 s |
+| int8 scores and values | 5.9 s | 17.0 s |
+
+Both flows have not been sampled again with the last kernel. Against float32 attention, the velocity at 14890 voxels differs by 0.6 %, 0.7 % and 1.3 % with float32 values and by 0.7 %, 0.8 % and 1.3 % with int8 values. The time of the attention grows with the square of the voxels. The upsampling from 6151 voxels at 32³ took 14 s with the upload of the weights.
 
 ## Order of work
 

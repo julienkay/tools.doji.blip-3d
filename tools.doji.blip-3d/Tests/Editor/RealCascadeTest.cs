@@ -124,6 +124,62 @@ namespace Doji.AI.Blip3D.Tests {
         }
 
         /// <summary>
+        /// The time and the velocity of one pass of the shape flow with float32 and with integer attention, on the sampled
+        /// latent mixed with noise and the conditioning of the picture.
+        /// </summary>
+        [Explicit("Profiling.")]
+        [Test, Timeout(3600000)]
+        public void Attention_OfEachKernel() {
+            var voxels = FineVoxels();
+            float[] latent = Cached("shape", () => throw new IgnoreException("Run Picture_GivesA1024Mesh first."));
+            int channels = latent.Length / voxels.Count;
+            var tower = Tower.FromGguf(Gguf(ShapeTower, "tools/convert_tower.py"), Backend);
+            float[] condValues = Cached("cond", () => {
+                var owned = new List<Tensor>();
+                try {
+                    var (pair, conditional) = SyncTask.Run(tower.Conditioning.ExecuteAsync(RealImageTest.EncodeFine(owned), sync: true));
+                    owned.Add(pair);
+                    owned.Add(conditional);
+                    return conditional.DownloadToArray();
+                } finally {
+                    owned.ForEach(o => o.Dispose());
+                }
+            });
+            int width = tower.Config.CondChannels;
+            using var cond = new Tensor<float>(new TensorShape(1, condValues.Length / width, width), condValues);
+            float[] noise = RealSparseStructureTest.Gaussian(latent.Length, 5);
+            float[] positions = voxels.Cells.SelectMany(c => new float[] { c.x, c.y, c.z }).ToArray();
+            tower.Dispose();
+            var references = new Dictionary<(int, float), float[]>();
+            try {
+                foreach (var (name, attention, count) in new[] {
+                    // The float32 kernel is one submission per layer: on all voxels it could run into the reset of Windows.
+                    ("float32", false, voxels.Count / 2), ("int8", true, voxels.Count / 2), ("int8", true, voxels.Count),
+                }) {
+                    Tower.IntegerAttention = attention;
+                    using var variant = Tower.FromGguf(Gguf(ShapeTower, "tools/convert_tower.py"), Backend);
+                    using var coords = new Tensor<float>(new TensorShape(count, 3), positions.Take(3 * count).ToArray());
+                    bool warm = false;
+                    foreach (float time in new[] { 0.95f, 0.7f, 0.3f }) {
+                        using var x = new Tensor<float>(new TensorShape(1, count, channels), latent.Zip(noise, (l, e) => (1 - time) * l + time * e).Take(count * channels).ToArray());
+                        using var t = new Tensor<float>(new TensorShape(1), new[] { 1000 * time });
+                        if (!warm && attention) {
+                            warm = true;
+                            SyncTask.Run(variant.StructuredLatentFlow.ExecuteAsync(x, coords, t, cond, sync: true)).DownloadToArray();
+                        }
+                        var watch = Stopwatch.StartNew();
+                        float[] v = SyncTask.Run(variant.StructuredLatentFlow.ExecuteAsync(x, coords, t, cond, sync: true)).DownloadToArray();
+                        long milliseconds = watch.ElapsedMilliseconds;
+                        references.TryAdd((count, time), v);
+                        Debug.Log($"KERNEL {count} voxels, t = {time}, {name}: {milliseconds} ms, relative RMS error {RealFlowTest.RelativeError(references[(count, time)], v):F5}");
+                    }
+                }
+            } finally {
+                Tower.IntegerAttention = true;
+            }
+        }
+
+        /// <summary>
         /// The GPU time of one pass of a flow by layer type, at growing parts of the fine voxels, with random inputs and the
         /// conditioning tokens of a picture at 1024 pixels.
         /// </summary>

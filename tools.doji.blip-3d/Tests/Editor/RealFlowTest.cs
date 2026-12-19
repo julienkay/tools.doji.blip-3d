@@ -220,7 +220,7 @@ namespace Doji.AI.Blip3D.Tests {
             }
         }
 
-        private static double RelativeError(float[] expected, float[] actual) {
+        internal static double RelativeError(float[] expected, float[] actual) {
             double difference = 0, norm = 0;
             for (int i = 0; i < expected.Length; i++) {
                 difference += Math.Pow(actual[i] - expected[i], 2);
