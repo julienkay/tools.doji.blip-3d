@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -22,20 +23,21 @@ namespace Doji.AI.Blip3D {
 
         /// <summary>Simplifies <paramref name="mesh"/> in place to at most <paramref name="targetFaces"/> triangles.</summary>
         /// <returns>The number of steps.</returns>
-        public static int Run(TriangleMesh mesh, int targetFaces) {
-            using var topology = new MeshEdges(Allocator.TempJob);
-            using var boundary = new NativeList<bool>(Allocator.TempJob);
-            using var quadrics = new NativeList<Quadric>(Allocator.TempJob);
-            using var costs = new NativeList<float>(Allocator.TempJob);
-            using var lowest = new NativeList<ulong>(Allocator.TempJob);
-            using var vertexMap = new NativeList<int>(Allocator.TempJob);
-            using var removed = new NativeList<bool>(Allocator.TempJob);
+        public static async Task<int> RunAsync(TriangleMesh mesh, int targetFaces, JobWait wait) {
+            using var topology = new MeshEdges(Allocator.Persistent);
+            using var boundary = new NativeList<bool>(Allocator.Persistent);
+            using var quadrics = new NativeList<Quadric>(Allocator.Persistent);
+            using var costs = new NativeList<float>(Allocator.Persistent);
+            using var lowest = new NativeList<ulong>(Allocator.Persistent);
+            using var vertexMap = new NativeList<int>(Allocator.Persistent);
+            using var removed = new NativeList<bool>(Allocator.Persistent);
             double threshold = FirstThreshold;
             int steps = 0, faces = mesh.Faces.Length;
             // The last thresholds are far above any cost, so a mesh that stops shrinking there cannot shrink further.
             while (faces > targetFaces && threshold < 1e30) {
                 int vertices = mesh.Vertices.Length;
-                topology.Build(mesh);
+                wait.ThrowIfCancelled();
+                await topology.BuildAsync(mesh, wait);
                 int edges = topology.Edges.Length;
                 boundary.ResizeUninitialized(vertices);
                 quadrics.ResizeUninitialized(vertices);
@@ -43,26 +45,26 @@ namespace Doji.AI.Blip3D {
                 lowest.ResizeUninitialized(vertices);
                 vertexMap.ResizeUninitialized(vertices);
                 removed.ResizeUninitialized(faces);
-                new Prepare {
+                await wait.For(new Prepare {
                     Edges = topology.Edges.AsArray(), FaceCounts = topology.FaceCounts.AsArray(), Boundary = boundary.AsArray(),
                     Lowest = lowest.AsArray(), VertexMap = vertexMap.AsArray(), Removed = removed.AsArray()
-                }.Schedule().Complete();
-                new SumPlanes {
+                }.Schedule());
+                await wait.For(new SumPlanes {
                     Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Offsets = topology.FaceOffsets.AsArray(),
                     VertexFaces = topology.VertexFaces.AsArray(), Quadrics = quadrics.AsArray()
-                }.Schedule(vertices, 1024).Complete();
-                new MeasureEdges {
+                }.Schedule(vertices, 1024));
+                await wait.For(new MeasureEdges {
                     Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Offsets = topology.FaceOffsets.AsArray(),
                     VertexFaces = topology.VertexFaces.AsArray(), Edges = topology.Edges.AsArray(), Boundary = boundary.AsArray(),
                     Quadrics = quadrics.AsArray(), Costs = costs.AsArray(), Lowest = lowest.AsArray()
-                }.Schedule(edges, 512).Complete();
-                new Collapse {
+                }.Schedule(edges, 512));
+                await wait.For(new Collapse {
                     Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Offsets = topology.FaceOffsets.AsArray(),
                     VertexFaces = topology.VertexFaces.AsArray(), Edges = topology.Edges.AsArray(), Boundary = boundary.AsArray(),
                     Costs = costs.AsArray(), Lowest = lowest.AsArray(), Threshold = (float)threshold,
                     VertexMap = vertexMap.AsArray(), Removed = removed.AsArray()
-                }.Schedule(edges, 1024).Complete();
-                new Compact { Mesh = mesh, VertexMap = vertexMap.AsArray(), Removed = removed.AsArray() }.Schedule().Complete();
+                }.Schedule(edges, 1024));
+                await wait.For(new Compact { Mesh = mesh, VertexMap = vertexMap.AsArray(), Removed = removed.AsArray() }.Schedule());
                 steps++;
                 int left = mesh.Faces.Length;
                 if (left > targetFaces && (faces - left) / (double)faces < 1e-2) {

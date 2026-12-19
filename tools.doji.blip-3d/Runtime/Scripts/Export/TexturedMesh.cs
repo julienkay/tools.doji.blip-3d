@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
@@ -46,28 +47,33 @@ namespace Doji.AI.Blip3D {
         /// </summary>
         /// <remarks>
         /// The steps are those of TRELLIS.2's <c>to_glb</c> with remeshing: fill small holes, wrap the mesh in a closed
-        /// shell, simplify it, unwrap it and bake the voxels into textures. The work runs in jobs. The main thread
-        /// waits for each step and continues with the next one in a later frame.
+        /// shell, simplify it, unwrap it and bake the voxels into textures. The work runs in jobs, and frames go on
+        /// while they run. Only the unwrap keeps the main thread busy, for some seconds.
         /// </remarks>
         /// <param name="shape">The voxels of the shape.</param>
         /// <param name="texture">The attributes of the same voxels.</param>
         /// <param name="targetFaces">The largest number of triangles.</param>
         /// <param name="textureSize">The side of the textures in texels.</param>
+        /// <param name="progress">Gets the finished part of the work, from 0 to 1, after each step.</param>
+        /// <param name="cancellationToken">Stops the work after the step that is running.</param>
         public static async Task<TexturedMesh> CreateAsync(ShapeVoxels shape, TextureVoxels texture, int targetFaces = 200_000,
-            int textureSize = 2048) {
+            int textureSize = 2048, IProgress<float> progress = null, CancellationToken cancellationToken = default) {
             if (texture.Count != shape.Count) {
                 throw new ArgumentException($"The texture voxels ({texture.Count}) are not those of the shape ({shape.Count}).", nameof(texture));
             }
+            var wait = JobWait.Frames(cancellationToken);
             using var steps = new Steps();
-            steps.Extract(shape);
-            await Task.Yield();
-            steps.Remesh(shape.Resolution);
-            await Task.Yield();
-            steps.Simplify(targetFaces);
-            await Task.Yield();
-            steps.Unwrap();
-            await Task.Yield();
-            return steps.Bake(texture, textureSize);
+            async Task Step(Task step, float done) {
+                await step;
+                progress?.Report(done);
+                await Task.Yield();
+                wait.ThrowIfCancelled();
+            }
+            await Step(steps.ExtractAsync(shape, wait), 0.05f);
+            await Step(steps.RemeshAsync(shape.Resolution, wait), 0.25f);
+            await Step(steps.SimplifyAsync(targetFaces, wait), 0.75f);
+            await Step(steps.UnwrapAsync(wait), 0.9f);
+            return await steps.BakeAsync(texture, textureSize, wait);
         }
 
         public void Dispose() {
@@ -88,31 +94,32 @@ namespace Doji.AI.Blip3D {
             private TriangleBvh _bvh;
             private readonly Stack<IDisposable> _owned = new();
 
-            public void Extract(ShapeVoxels shape) {
-                Surface = Own(FlexibleDualGrid.Extract(shape, Allocator.Persistent));
+            public async Task ExtractAsync(ShapeVoxels shape, JobWait wait) {
+                Surface = Own(await FlexibleDualGrid.ExtractAsync(shape, Allocator.Persistent, wait));
                 // blip3d fills the holes after decoding and to_glb does it again. The second pass closes holes that
                 // touched another hole at a vertex.
-                HoleFilling.Run(Surface);
-                HoleFilling.Run(Surface);
-                _bvh = Own(TriangleBvh.Build(Surface, Allocator.Persistent));
+                await HoleFilling.RunAsync(Surface, wait);
+                await HoleFilling.RunAsync(Surface, wait);
+                _bvh = Own(await TriangleBvh.BuildAsync(Surface, Allocator.Persistent, wait));
             }
 
-            public void Remesh(int resolution) {
+            public async Task RemeshAsync(int resolution, JobWait wait) {
                 const double band = 1;
-                Shell = Own(NarrowBandRemesher.Run(_bvh, resolution, (resolution + 3 * band) / resolution, band, Allocator.Persistent));
+                Shell = Own(await NarrowBandRemesher.RunAsync(_bvh, resolution, (resolution + 3 * band) / resolution, band,
+                    Allocator.Persistent, wait));
             }
 
-            public int Simplify(int targetFaces) => MeshSimplifier.Run(Shell, targetFaces);
+            public Task<int> SimplifyAsync(int targetFaces, JobWait wait) => MeshSimplifier.RunAsync(Shell, targetFaces, wait);
 
-            public void Unwrap() => Unwrapped = Own(UnwrappedMesh.Create(Shell, Allocator.Persistent));
+            public async Task UnwrapAsync(JobWait wait) => Unwrapped = Own(await UnwrappedMesh.CreateAsync(Shell, Allocator.Persistent, wait));
 
-            public TexturedMesh Bake(TextureVoxels voxels, int size) {
+            public async Task<TexturedMesh> BakeAsync(TextureVoxels voxels, int size, JobWait wait) {
                 var result = new TexturedMesh {
                     BaseColor = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: true, linear: false) { name = "BaseColor" },
                     MetallicRoughness = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: true, linear: true) { name = "MetallicRoughness" },
                 };
                 var color = result.BaseColor.GetPixelData<Color32>(0);
-                TextureBaker.Bake(Unwrapped, _bvh, voxels, size, color, result.MetallicRoughness.GetPixelData<Color32>(0));
+                await TextureBaker.BakeAsync(Unwrapped, _bvh, voxels, size, color, result.MetallicRoughness.GetPixelData<Color32>(0), wait);
                 result.BuildMesh(Unwrapped, color, size);
                 result.BaseColor.Apply();
                 result.MetallicRoughness.Apply();

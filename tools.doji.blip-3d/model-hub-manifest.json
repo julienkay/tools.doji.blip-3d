@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "julienkay/BLIP-3D-gguf",
+      "files": [
+        { "path": "blip3d_ss_q4_k.gguf" },
+        { "path": "trellis_ss_dec_f16.gguf" },
+        { "path": "blip3d_shape_q8_0.gguf" },
+        { "path": "trellis2_shape_dec_q8_0.gguf" },
+        { "path": "blip3d_tex_q4_k.gguf" },
+        { "path": "trellis2_tex_dec_q8_0.gguf" },
+        { "path": "dinov3_vitl16_q8_0.gguf" },
+        { "path": "blip3d_shape_1024_q8_0.gguf", "optional": true },
+        { "path": "blip3d_tex_1024_q4_k.gguf", "optional": true }
+      ]
+    },
+    {
+      "id": "Qwen/Qwen3-VL-2B-Instruct-GGUF",
+      "revision": "52d6c8ffea26cc873ac5ad116f8631268d7eb503",
+      "files": [
+        { "path": "Qwen3VL-2B-Instruct-Q4_K_M.gguf" },
+        { "path": "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf" }
+      ]
+    }
+  ]
+}

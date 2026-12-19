@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Doji.XAtlas;
 using Unity.Burst;
 using Unity.Collections;
@@ -21,13 +22,13 @@ namespace Doji.AI.Blip3D {
         public NativeList<int3> Faces;
 
         /// <summary>Unwraps <paramref name="mesh"/>, which loses its faces without an area.</summary>
-        public static UnwrappedMesh Create(TriangleMesh mesh, Allocator allocator) {
-            new RemoveFlatFaces { Mesh = mesh }.Schedule().Complete();
-            using var normals = new NativeArray<float3>(mesh.Vertices.Length, Allocator.TempJob);
-            new SumNormals { Mesh = mesh, Normals = normals }.Schedule().Complete();
-            using var charts = ChartClustering.Compute(mesh, Allocator.TempJob);
-            using var positions = new NativeArray<float3>(charts.VertexMap.Length, Allocator.TempJob);
-            new TakePositions { Source = mesh.Vertices.AsArray(), Map = charts.VertexMap.AsArray(), Positions = positions }.Schedule().Complete();
+        public static async Task<UnwrappedMesh> CreateAsync(TriangleMesh mesh, Allocator allocator, JobWait wait) {
+            await wait.For(new RemoveFlatFaces { Mesh = mesh }.Schedule());
+            using var normals = new NativeArray<float3>(mesh.Vertices.Length, Allocator.Persistent);
+            await wait.For(new SumNormals { Mesh = mesh, Normals = normals }.Schedule());
+            using var charts = await ChartClustering.ComputeAsync(mesh, Allocator.Persistent, wait);
+            using var positions = new NativeArray<float3>(charts.VertexMap.Length, Allocator.Persistent);
+            await wait.For(new TakePositions { Source = mesh.Vertices.AsArray(), Map = charts.VertexMap.AsArray(), Positions = positions }.Schedule());
 
             using var atlas = new Atlas();
             for (int c = 0; c < charts.Count; c++) {

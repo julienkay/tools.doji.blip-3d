@@ -21,14 +21,14 @@ namespace Doji.AI.Blip3D.Tests {
         [Test]
         public void HoleFilling_MatchesReference() {
             using var mesh = Load("tiny_shape_dec_mesh");
-            HoleFilling.Run(mesh, MaxHolePerimeter);
+            HoleFilling.RunAsync(mesh, JobWait.Blocking, MaxHolePerimeter).GetAwaiter().GetResult();
             AssertSameMesh("postprocess_filled", mesh, 1e-6f);
         }
 
         [Test]
         public void Closest_MatchesSearchOverAllTriangles() {
             using var mesh = Load("postprocess_filled");
-            using var bvh = TriangleBvh.Build(mesh, Allocator.TempJob);
+            using var bvh = SyncTask.Run(TriangleBvh.BuildAsync(mesh, Allocator.TempJob, JobWait.Blocking));
             var random = new Unity.Mathematics.Random(1);
             for (int i = 0; i < 300; i++) {
                 float3 p = random.NextFloat3(-0.6f, 0.6f);
@@ -79,7 +79,7 @@ namespace Doji.AI.Blip3D.Tests {
             using var shell = Load("postprocess_shell");
             using var mesh = Load("postprocess_shell");
             using var expected = Load("postprocess_simple");
-            int steps = MeshSimplifier.Run(mesh, TargetFaces);
+            int steps = SyncTask.Run(MeshSimplifier.RunAsync(mesh, TargetFaces, JobWait.Blocking));
             int expectedSteps = TestUtils.LoadInts("postprocess_simple_steps")[0];
             float error = LargestDistance(mesh, shell), expectedError = LargestDistance(expected, shell);
             Debug.Log($"{mesh.Faces.Length} faces in {steps} steps (reference {expected.Faces.Length} in {expectedSteps}), " +
@@ -94,8 +94,8 @@ namespace Doji.AI.Blip3D.Tests {
         public void Simplifier_GivesTheSameMeshEachTime() {
             using var first = Load("postprocess_shell");
             using var second = Load("postprocess_shell");
-            MeshSimplifier.Run(first, TargetFaces);
-            MeshSimplifier.Run(second, TargetFaces);
+            SyncTask.Run(MeshSimplifier.RunAsync(first, TargetFaces, JobWait.Blocking));
+            SyncTask.Run(MeshSimplifier.RunAsync(second, TargetFaces, JobWait.Blocking));
             Assert.That(second.Vertices.AsArray().ToArray(), Is.EqualTo(first.Vertices.AsArray().ToArray()));
             Assert.That(second.Faces.AsArray().ToArray(), Is.EqualTo(first.Faces.AsArray().ToArray()));
         }
@@ -104,7 +104,7 @@ namespace Doji.AI.Blip3D.Tests {
         public void Charts_MatchReference() {
             using var mesh = Load("postprocess_simple");
             int[] expected = TestUtils.LoadInts("postprocess_charts");
-            using var charts = ChartClustering.Compute(mesh, Allocator.TempJob);
+            using var charts = SyncTask.Run(ChartClustering.ComputeAsync(mesh, Allocator.TempJob, JobWait.Blocking));
             Assert.That(charts.Count, Is.EqualTo(expected.Max() + 1));
             for (int c = 0; c < charts.Count; c++) {
                 int vertex = charts.VertexOffsets[c];
@@ -123,7 +123,7 @@ namespace Doji.AI.Blip3D.Tests {
         public void Bake_SamplesTheVoxelsAtTheSurface() {
             const int grid = 16, size = 128;
             using var mesh = Cube(0.6f);
-            using var bvh = TriangleBvh.Build(mesh, Allocator.TempJob);
+            using var bvh = SyncTask.Run(TriangleBvh.BuildAsync(mesh, Allocator.TempJob, JobWait.Blocking));
             var coords = new List<int>();
             var features = new List<float>();
             for (int i = 0; i < grid * grid * grid; i++) {
@@ -132,10 +132,10 @@ namespace Doji.AI.Blip3D.Tests {
                 float3 p = ((float3)cell + 0.5f) / grid;
                 features.AddRange(new[] { p.x, p.y, p.z, 0.25f, p.x, 0.5f });
             }
-            using var unwrapped = UnwrappedMesh.Create(mesh, Allocator.TempJob);
+            using var unwrapped = SyncTask.Run(UnwrappedMesh.CreateAsync(mesh, Allocator.TempJob, JobWait.Blocking));
             using var color = new NativeArray<Color32>(size * size, Allocator.TempJob);
             using var surface = new NativeArray<Color32>(size * size, Allocator.TempJob);
-            TextureBaker.Bake(unwrapped, bvh, new TextureVoxels(grid, coords.ToArray(), features.ToArray(), 6), size, color, surface);
+            TextureBaker.BakeAsync(unwrapped, bvh, new TextureVoxels(grid, coords.ToArray(), features.ToArray(), 6), size, color, surface, JobWait.Blocking).GetAwaiter().GetResult();
             Assert.That(unwrapped.Faces.Length, Is.EqualTo(12));
             foreach (int3 t in unwrapped.Faces) {
                 float2 uv = (unwrapped.UV[t.x] + unwrapped.UV[t.y] + unwrapped.UV[t.z]) / 3f;
@@ -157,7 +157,7 @@ namespace Doji.AI.Blip3D.Tests {
             const int size = 1024;
             using var mesh = Load("postprocess_simple");
             int faces = mesh.Faces.Length;
-            using var unwrapped = UnwrappedMesh.Create(mesh, Allocator.TempJob);
+            using var unwrapped = SyncTask.Run(UnwrappedMesh.CreateAsync(mesh, Allocator.TempJob, JobWait.Blocking));
             Assert.That(unwrapped.Faces.Length, Is.EqualTo(faces));
             var owner = new int[size * size];
             int shared = 0, covered = 0;
@@ -202,8 +202,8 @@ namespace Doji.AI.Blip3D.Tests {
         }
 
         private static TriangleMesh Remesh(TriangleMesh mesh) {
-            using var bvh = TriangleBvh.Build(mesh, Allocator.TempJob);
-            return NarrowBandRemesher.Run(bvh, Resolution, (Resolution + 3) / (double)Resolution, 1, Allocator.TempJob);
+            using var bvh = SyncTask.Run(TriangleBvh.BuildAsync(mesh, Allocator.TempJob, JobWait.Blocking));
+            return SyncTask.Run(NarrowBandRemesher.RunAsync(bvh, Resolution, (Resolution + 3) / (double)Resolution, 1, Allocator.TempJob, JobWait.Blocking));
         }
 
         private static TriangleMesh Load(string name) {
@@ -241,7 +241,7 @@ namespace Doji.AI.Blip3D.Tests {
         }
 
         private static float LargestDistance(TriangleMesh from, TriangleMesh to) {
-            using var bvh = TriangleBvh.Build(to, Allocator.TempJob);
+            using var bvh = SyncTask.Run(TriangleBvh.BuildAsync(to, Allocator.TempJob, JobWait.Blocking));
             float largest = 0f;
             foreach (float3 v in from.Vertices) {
                 bvh.Closest(v, 4f, out float distance, out _);

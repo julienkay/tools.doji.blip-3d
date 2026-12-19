@@ -1,2 +1,6 @@
 - name: BLIP-3D
   href: ../index.md
+- name: Editor window
+  href: editor-window.md
+- name: Generate from a script
+  href: scripting.md

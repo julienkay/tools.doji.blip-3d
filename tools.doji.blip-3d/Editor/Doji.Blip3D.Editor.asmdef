@@ -2,7 +2,9 @@
     "name": "Doji.Blip3D.Editor",
     "rootNamespace": "Doji.AI.Blip3D.Editor",
     "references": [
-        "GUID:7193ce2a529a4c6b9b0aaa440d6ac66f"
+        "GUID:7193ce2a529a4c6b9b0aaa440d6ac66f",
+        "Unity.Collections",
+        "Unity.Mathematics"
     ],
     "includePlatforms": [
         "Editor"

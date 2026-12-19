@@ -51,15 +51,15 @@ namespace Doji.AI.Blip3D.Tests {
                     watch.Restart();
                 }
                 watch.Restart();
-                steps.Extract(shape);
+                steps.ExtractAsync(shape, JobWait.Blocking).GetAwaiter().GetResult();
                 Log($"Extract ({steps.Surface.Faces.Length} faces)");
-                steps.Remesh(shape.Resolution);
+                steps.RemeshAsync(shape.Resolution, JobWait.Blocking).GetAwaiter().GetResult();
                 Log($"Remesh ({steps.Shell.Faces.Length} faces)");
-                int rounds = steps.Simplify(200_000);
+                int rounds = SyncTask.Run(steps.SimplifyAsync(200_000, JobWait.Blocking));
                 Log($"Simplify ({steps.Shell.Faces.Length} faces, {rounds} rounds)");
-                steps.Unwrap();
+                steps.UnwrapAsync(JobWait.Blocking).GetAwaiter().GetResult();
                 Log($"Unwrap ({steps.Unwrapped.Positions.Length} vertices)");
-                textured = steps.Bake(texture, 2048);
+                textured = SyncTask.Run(steps.BakeAsync(texture, 2048, JobWait.Blocking));
                 Log("Bake");
             }
             MeshPreview.Render(textured.Mesh, stem + "_glb.png", texture: textured.BaseColor);

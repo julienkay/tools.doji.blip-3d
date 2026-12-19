@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -30,23 +31,24 @@ namespace Doji.AI.Blip3D {
         /// <param name="size">The side of the textures in texels.</param>
         /// <param name="color">Base color and alpha.</param>
         /// <param name="metallicRoughness">Roughness in green and metallic in blue, as glTF expects them.</param>
-        public static void Bake(UnwrappedMesh mesh, TriangleBvh surface, TextureVoxels voxels, int size,
-            NativeArray<Color32> color, NativeArray<Color32> metallicRoughness) {
-            using var covered = new NativeArray<bool>(size * size, Allocator.TempJob);
-            using var coords = new NativeArray<int>(voxels.Coords, Allocator.TempJob);
-            using var features = new NativeArray<float>(voxels.Features, Allocator.TempJob);
-            using var map = new BrickMap(voxels.Resolution, Allocator.TempJob);
-            new FillMap { Coords = coords, Map = map }.Schedule().Complete();
+        /// <param name="wait">How to wait for the jobs.</param>
+        public static async Task BakeAsync(UnwrappedMesh mesh, TriangleBvh surface, TextureVoxels voxels, int size,
+            NativeArray<Color32> color, NativeArray<Color32> metallicRoughness, JobWait wait) {
+            using var covered = new NativeArray<bool>(size * size, Allocator.Persistent);
+            using var coords = new NativeArray<int>(voxels.Coords, Allocator.Persistent);
+            using var features = new NativeArray<float>(voxels.Features, Allocator.Persistent);
+            using var map = new BrickMap(voxels.Resolution, Allocator.Persistent);
+            await wait.For(new FillMap { Coords = coords, Map = map }.Schedule());
             // Until the last job, the second texture holds metallic, roughness and alpha.
-            new BakeBand {
+            await wait.For(new BakeBand {
                 Positions = mesh.Positions.AsArray(), UV = mesh.UV.AsArray(), Faces = mesh.Faces.AsArray(), Surface = surface,
                 Map = map, Features = features, Channels = voxels.Channels, Resolution = voxels.Resolution, Size = size,
                 Color = color, Other = metallicRoughness, Covered = covered
-            }.Schedule((size + BandRows - 1) / BandRows, 1).Complete();
+            }.Schedule((size + BandRows - 1) / BandRows, 1));
             var fillColor = new TeleaInpaint { Image = color, KnownPixels = covered, Width = size, Radius = ColorFillRadius }.Schedule();
             var fillOther = new TeleaInpaint { Image = metallicRoughness, KnownPixels = covered, Width = size, Radius = OtherFillRadius }.Schedule();
-            JobHandle.CombineDependencies(fillColor, fillOther).Complete();
-            new Arrange { Color = color, Other = metallicRoughness }.Schedule(size * size, 4096).Complete();
+            await wait.For(JobHandle.CombineDependencies(fillColor, fillOther));
+            await wait.For(new Arrange { Color = color, Other = metallicRoughness }.Schedule(size * size, 4096));
         }
 
         [BurstCompile(DisableSafetyChecks = true)]

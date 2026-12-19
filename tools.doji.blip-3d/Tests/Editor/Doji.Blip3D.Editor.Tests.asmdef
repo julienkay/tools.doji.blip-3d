@@ -2,6 +2,7 @@
     "name": "Doji.Blip3D.Editor.Tests",
     "rootNamespace": "Doji.AI.Blip3D.Tests",
     "references": [
+        "Doji.Blip3D.Editor",
         "GUID:7193ce2a529a4c6b9b0aaa440d6ac66f",
         "Unity.InferenceEngine",
         "Doji.Gguf",

@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -22,10 +23,10 @@ namespace Doji.AI.Blip3D {
         [ReadOnly] public MeshEdges Topology;
         public float MaxPerimeter;
 
-        public static void Run(TriangleMesh mesh, float maxPerimeter = DefaultMaxPerimeter) {
-            using var topology = new MeshEdges(Allocator.TempJob);
-            topology.Build(mesh);
-            new HoleFilling { Mesh = mesh, Topology = topology, MaxPerimeter = maxPerimeter }.Schedule().Complete();
+        public static async Task RunAsync(TriangleMesh mesh, JobWait wait, float maxPerimeter = DefaultMaxPerimeter) {
+            using var topology = new MeshEdges(Allocator.Persistent);
+            await topology.BuildAsync(mesh, wait);
+            await wait.For(new HoleFilling { Mesh = mesh, Topology = topology, MaxPerimeter = maxPerimeter }.Schedule());
         }
 
         public void Execute() {

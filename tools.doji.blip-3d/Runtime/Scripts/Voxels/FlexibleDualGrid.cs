@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -40,19 +41,19 @@ namespace Doji.AI.Blip3D {
         /// <paramref name="voxels"/>.
         /// </summary>
         public static (Vector3[] vertices, int[] triangles) Extract(ShapeVoxels voxels) {
-            using var mesh = Extract(voxels, Allocator.TempJob);
+            using var mesh = SyncTask.Run(ExtractAsync(voxels, Allocator.Persistent, JobWait.Blocking));
             return (mesh.Vertices.AsArray().Reinterpret<Vector3>().ToArray(), mesh.Faces.AsArray().Reinterpret<int>(12).ToArray());
         }
 
-        internal static TriangleMesh Extract(ShapeVoxels voxels, Allocator allocator) {
-            using var coords = new NativeArray<int>(voxels.Coords, Allocator.TempJob);
-            using var features = new NativeArray<float>(voxels.Features, Allocator.TempJob);
-            using var map = new BrickMap(voxels.Resolution, Allocator.TempJob);
+        internal static async Task<TriangleMesh> ExtractAsync(ShapeVoxels voxels, Allocator allocator, JobWait wait) {
+            using var coords = new NativeArray<int>(voxels.Coords, Allocator.Persistent);
+            using var features = new NativeArray<float>(voxels.Features, Allocator.Persistent);
+            using var map = new BrickMap(voxels.Resolution, Allocator.Persistent);
             var mesh = new TriangleMesh(allocator);
-            new ExtractJob {
+            await wait.For(new ExtractJob {
                 Coords = coords, Features = features, Channels = voxels.Channels, Resolution = voxels.Resolution,
                 Margin = voxels.VoxelMargin, Map = map, Mesh = mesh
-            }.Schedule().Complete();
+            }.Schedule());
             return mesh;
         }
 

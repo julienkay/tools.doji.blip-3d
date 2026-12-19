@@ -69,6 +69,18 @@ namespace Doji.AI.Blip3D {
             return new ConditionImage(rgba, width, height, GraphicsFormatUtility.HasAlphaChannel(texture.graphicsFormat));
         }
 
+        /// <summary>The pixels in the order of a texture, rows from the bottom.</summary>
+        internal Color32[] ToPixels() {
+            var pixels = new Color32[Width * Height];
+            for (int y = 0; y < Height; y++) {
+                int from = 4 * y * Width, to = (Height - 1 - y) * Width;
+                for (int x = 0; x < Width; x++, from += 4) {
+                    pixels[to + x] = new Color32(_rgba[from], _rgba[from + 1], _rgba[from + 2], _rgba[from + 3]);
+                }
+            }
+            return pixels;
+        }
+
         private static Color32[] ReadBack(Texture2D texture) {
             // An sRGB target for an sRGB texture: the values that the file holds, in either color space of the project.
             var target = RenderTexture.GetTemporary(texture.width, texture.height, 0, RenderTextureFormat.ARGB32,

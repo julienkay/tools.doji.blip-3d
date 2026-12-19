@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -30,33 +31,36 @@ namespace Doji.AI.Blip3D {
         /// <param name="scale">The side of the grid, which is centered on the origin.</param>
         /// <param name="band">The distance of the shell in cells.</param>
         /// <param name="allocator">The allocator of the result.</param>
-        public static TriangleMesh Run(TriangleBvh bvh, int resolution, double scale, double band, Allocator allocator) {
-            using var cells = SelectCells(bvh, resolution, scale, band);
-            using var corners = new BrickMap(resolution + 1, Allocator.TempJob);
-            using var cornerCells = new NativeList<int3>(Allocator.TempJob);
-            new FindCorners { Cells = cells.AsArray(), Corners = corners, CornerCells = cornerCells }.Schedule().Complete();
-            using var values = new NativeArray<float>(cornerCells.Length, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            new MeasureCorners {
+        /// <param name="wait">How to wait for the jobs.</param>
+        public static async Task<TriangleMesh> RunAsync(TriangleBvh bvh, int resolution, double scale, double band,
+            Allocator allocator, JobWait wait) {
+            using var cells = await SelectCellsAsync(bvh, resolution, scale, band, wait);
+            using var corners = new BrickMap(resolution + 1, Allocator.Persistent);
+            using var cornerCells = new NativeList<int3>(Allocator.Persistent);
+            await wait.For(new FindCorners { Cells = cells.AsArray(), Corners = corners, CornerCells = cornerCells }.Schedule());
+            using var values = new NativeArray<float>(cornerCells.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            await wait.For(new MeasureCorners {
                 Bvh = bvh, Corners = cornerCells.AsArray(), Values = values, Size = resolution, Scale = (float)scale,
                 Distance = (float)(band * scale / resolution), MaxDistance = (float)((band + 2) * scale / resolution)
-            }.Schedule(values.Length, 256).Complete();
-            using var dual = new NativeArray<float3>(cells.Length, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            using var crossings = new NativeArray<int3>(cells.Length, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            new Contour {
+            }.Schedule(values.Length, 256));
+            using var dual = new NativeArray<float3>(cells.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            using var crossings = new NativeArray<int3>(cells.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            await wait.For(new Contour {
                 Cells = cells.AsArray(), Corners = corners, Values = values, Vertices = dual, Crossings = crossings
-            }.Schedule(cells.Length, 1024).Complete();
+            }.Schedule(cells.Length, 1024));
 
-            using var map = new BrickMap(resolution, Allocator.TempJob);
+            using var map = new BrickMap(resolution, Allocator.Persistent);
             var mesh = new TriangleMesh(allocator);
-            new Join {
+            await wait.For(new Join {
                 Cells = cells.AsArray(), Map = map, Dual = dual, Crossings = crossings, Size = resolution, Scale = (float)scale,
                 Mesh = mesh
-            }.Schedule().Complete();
+            }.Schedule());
             return mesh;
         }
 
         /// <summary>The cells of the full resolution around the shell.</summary>
-        internal static NativeList<int3> SelectCells(TriangleBvh bvh, int resolution, double scale, double band) {
+        internal static async Task<NativeList<int3>> SelectCellsAsync(TriangleBvh bvh, int resolution, double scale, double band,
+            JobWait wait) {
             int size = resolution;
             while (size > 32) {
                 if (size % 2 != 0) {
@@ -64,7 +68,7 @@ namespace Doji.AI.Blip3D {
                 }
                 size /= 2;
             }
-            var candidates = new NativeList<int3>(size * size * size, Allocator.TempJob);
+            var candidates = new NativeList<int3>(size * size * size, Allocator.Persistent);
             for (int x = 0; x < size; x++) {
                 for (int y = 0; y < size; y++) {
                     for (int z = 0; z < size; z++) {
@@ -72,16 +76,16 @@ namespace Doji.AI.Blip3D {
                     }
                 }
             }
-            using var keep = new NativeList<bool>(Allocator.TempJob);
+            using var keep = new NativeList<bool>(Allocator.Persistent);
             while (true) {
                 keep.ResizeUninitialized(candidates.Length);
-                new TestCells {
+                await wait.For(new TestCells {
                     Bvh = bvh, Cells = candidates.AsArray(), Keep = keep.AsArray(), Size = size, Scale = (float)scale,
                     Distance = (float)(band * scale / resolution), Limit = (float)(HalfDiagonal * scale / size)
-                }.Schedule(candidates.Length, 256).Complete();
+                }.Schedule(candidates.Length, 256));
                 bool last = size >= resolution;
-                var kept = new NativeList<int3>(candidates.Length, Allocator.TempJob);
-                new KeepCells { Cells = candidates.AsArray(), Keep = keep.AsArray(), Kept = kept, Subdivide = !last }.Schedule().Complete();
+                var kept = new NativeList<int3>(candidates.Length, Allocator.Persistent);
+                await wait.For(new KeepCells { Cells = candidates.AsArray(), Keep = keep.AsArray(), Kept = kept, Subdivide = !last }.Schedule());
                 candidates.Dispose();
                 candidates = kept;
                 if (last) {

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Unity.InferenceEngine;
 using UnityEngine.Rendering;
@@ -13,6 +14,12 @@ namespace Doji.AI.Blip3D {
     /// until the first run, and leave the GPU with <see cref="Unload"/>, so that one stage at a time takes VRAM.
     /// </summary>
     public abstract class ModelRunner : IDisposable {
+
+        /// <summary>
+        /// Stops the runs of all models that the current async method starts, between two parts of a run. It flows down the
+        /// async calls like an argument and never reaches the caller of the method that sets it.
+        /// </summary>
+        internal static readonly AsyncLocal<CancellationToken> Cancellation = new();
 
         private readonly ModelFile _file;
         private readonly BackendType _backend;
@@ -86,6 +93,7 @@ namespace Doji.AI.Blip3D {
             });
             int yielded = 0;
             while (schedule.MoveNext()) {
+                Cancellation.Value.ThrowIfCancellationRequested();
                 inPart = 0;
                 if (bounded) {
                     await LimitPartsInFlight(sync);
@@ -185,7 +193,10 @@ namespace Doji.AI.Blip3D {
             _worker = null;
             _commandBuffer?.Release();
             _commandBuffer = null;
-            _parts.Clear();
+            // A cancelled run leaves a part before the GPU.
+            while (_parts.Count > 0) {
+                _parts.Dequeue().WaitForCompletion();
+            }
             _fence?.Release();
             _fence = null;
         }

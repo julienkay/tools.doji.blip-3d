@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -49,7 +50,7 @@ namespace Doji.AI.Blip3D {
         /// <summary>The first node of each level. Level 0 holds the triangles, the last level one node.</summary>
         private FixedList128Bytes<int> _levels;
 
-        public static TriangleBvh Build(TriangleMesh mesh, Allocator allocator) {
+        public static async Task<TriangleBvh> BuildAsync(TriangleMesh mesh, Allocator allocator, JobWait wait) {
             int count = mesh.Faces.Length;
             if (count == 0) {
                 throw new ArgumentException("The mesh has no faces.", nameof(mesh));
@@ -65,19 +66,19 @@ namespace Doji.AI.Blip3D {
             } while (width > 1);
             bvh._nodes = new NativeArray<Boxes>(total, allocator, NativeArrayOptions.UninitializedMemory);
 
-            using var bounds = new NativeArray<float3>(2, Allocator.TempJob);
-            new FindBounds { Vertices = mesh.Vertices.AsArray(), Bounds = bounds }.Schedule().Complete();
-            using var keys = new NativeArray<uint>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            new MakeKeys {
+            using var bounds = new NativeArray<float3>(2, Allocator.Persistent);
+            await wait.For(new FindBounds { Vertices = mesh.Vertices.AsArray(), Bounds = bounds }.Schedule());
+            using var keys = new NativeArray<uint>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            await wait.For(new MakeKeys {
                 Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Min = bounds[0],
                 Scale = 1023f / math.max(math.cmax(bounds[1] - bounds[0]), 1e-20f), Keys = keys
-            }.Schedule(count, 4096).Complete();
-            using var order = new NativeArray<int>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            new SortKeys { Keys = keys, Order = order }.Schedule().Complete();
-            new TakeTriangles {
+            }.Schedule(count, 4096));
+            using var order = new NativeArray<int>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            await wait.For(new SortKeys { Keys = keys, Order = order }.Schedule());
+            await wait.For(new TakeTriangles {
                 Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Order = order, Triangles = bvh._triangles
-            }.Schedule(count, 4096).Complete();
-            new FitBoxes { Triangles = bvh._triangles, Levels = bvh._levels, Nodes = bvh._nodes }.Schedule().Complete();
+            }.Schedule(count, 4096));
+            await wait.For(new FitBoxes { Triangles = bvh._triangles, Levels = bvh._levels, Nodes = bvh._nodes }.Schedule());
             return bvh;
         }
 

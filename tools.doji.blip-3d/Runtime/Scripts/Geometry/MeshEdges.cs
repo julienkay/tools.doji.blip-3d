@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -13,7 +14,7 @@ namespace Doji.AI.Blip3D {
     /// </summary>
     /// <remarks>
     /// Edges are (smaller vertex, larger vertex) in ascending order, which is the order of CuMesh's sorted keys. The
-    /// faces of a vertex are in ascending order. <see cref="Build"/> can run again after the mesh changed and reuses
+    /// faces of a vertex are in ascending order. <see cref="BuildAsync"/> can run again after the mesh changed and reuses
     /// the memory.
     /// </remarks>
     internal struct MeshEdges : IDisposable {
@@ -38,27 +39,27 @@ namespace Doji.AI.Blip3D {
             _neighbors = new NativeList<int2>(allocator);
         }
 
-        public void Build(TriangleMesh mesh) {
+        public async Task BuildAsync(TriangleMesh mesh, JobWait wait) {
             int vertices = mesh.Vertices.Length, faces = mesh.Faces.Length;
             FaceOffsets.ResizeUninitialized(vertices + 1);
             VertexFaces.ResizeUninitialized(3 * faces);
             _edgeOffsets.ResizeUninitialized(vertices + 1);
             _neighbors.ResizeUninitialized(6 * faces);
-            new GroupFaces {
+            await wait.For(new GroupFaces {
                 Faces = mesh.Faces.AsArray(), Offsets = FaceOffsets.AsArray(), VertexFaces = VertexFaces.AsArray()
-            }.Schedule().Complete();
-            new GatherNeighbors {
+            }.Schedule());
+            await wait.For(new GatherNeighbors {
                 Faces = mesh.Faces.AsArray(), Offsets = FaceOffsets.AsArray(), VertexFaces = VertexFaces.AsArray(),
                 Neighbors = _neighbors.AsArray(), Counts = _edgeOffsets.AsArray()
-            }.Schedule(vertices, 1024).Complete();
-            new SumCounts { Offsets = _edgeOffsets.AsArray() }.Schedule().Complete();
+            }.Schedule(vertices, 1024));
+            await wait.For(new SumCounts { Offsets = _edgeOffsets.AsArray() }.Schedule());
             int edges = _edgeOffsets[vertices];
             Edges.ResizeUninitialized(edges);
             FaceCounts.ResizeUninitialized(edges);
-            new WriteEdges {
+            await wait.For(new WriteEdges {
                 FaceOffsets = FaceOffsets.AsArray(), EdgeOffsets = _edgeOffsets.AsArray(), Neighbors = _neighbors.AsArray(),
                 Edges = Edges.AsArray(), FaceCounts = FaceCounts.AsArray()
-            }.Schedule(vertices, 1024).Complete();
+            }.Schedule(vertices, 1024));
         }
 
         public void Dispose() {

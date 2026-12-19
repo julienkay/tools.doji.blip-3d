@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -36,18 +37,18 @@ namespace Doji.AI.Blip3D {
 
         public int Count => IndexOffsets.Length - 1;
 
-        public static ChartClustering Compute(TriangleMesh mesh, Allocator allocator) {
-            using var topology = new MeshEdges(Allocator.TempJob);
-            topology.Build(mesh);
-            using var charts = new NativeArray<int>(mesh.Faces.Length, Allocator.TempJob);
+        public static async Task<ChartClustering> ComputeAsync(TriangleMesh mesh, Allocator allocator, JobWait wait) {
+            using var topology = new MeshEdges(Allocator.Persistent);
+            await topology.BuildAsync(mesh, wait);
+            using var charts = new NativeArray<int>(mesh.Faces.Length, Allocator.Persistent);
             var result = new ChartClustering {
                 Indices = new NativeList<int>(allocator), IndexOffsets = new NativeList<int>(allocator),
                 VertexMap = new NativeList<int>(allocator), VertexOffsets = new NativeList<int>(allocator)
             };
-            new Merge {
+            await wait.For(new Merge {
                 Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Topology = topology, Charts = charts
-            }.Schedule().Complete();
-            new Split { Faces = mesh.Faces.AsArray(), VertexCount = mesh.Vertices.Length, Charts = charts, Result = result }.Schedule().Complete();
+            }.Schedule());
+            await wait.For(new Split { Faces = mesh.Faces.AsArray(), VertexCount = mesh.Vertices.Length, Charts = charts, Result = result }.Schedule());
             return result;
         }
 
