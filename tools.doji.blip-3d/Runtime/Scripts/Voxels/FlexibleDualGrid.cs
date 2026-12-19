@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -22,64 +26,84 @@ namespace Doji.AI.Blip3D {
     /// </remarks>
     public static class FlexibleDualGrid {
 
-        /// <summary>The 4 voxels around the edge of each axis, as offsets from the voxel.</summary>
-        private static readonly int[,,] EdgeNeighbors = {
-            { { 0, 0, 0 }, { 0, 0, 1 }, { 0, 1, 1 }, { 0, 1, 0 } },
-            { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 0, 1 }, { 0, 0, 1 } },
-            { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 }, { 1, 0, 0 } },
-        };
+        /// <summary>
+        /// The voxels around the edge of a voxel along <paramref name="axis"/>, as offsets: 0 is the voxel itself, and 1
+        /// to 3 go around the edge.
+        /// </summary>
+        internal static int3 EdgeNeighbor(int axis, int k) {
+            int first = k == 1 || k == 2 ? 1 : 0, second = k >= 2 ? 1 : 0;
+            return axis == 0 ? new int3(0, second, first) : axis == 1 ? new int3(first, 0, second) : new int3(second, first, 0);
+        }
 
         /// <summary>
         /// The vertices (one per voxel, in the order of the voxels) and triangles of the mesh of
         /// <paramref name="voxels"/>.
         /// </summary>
         public static (Vector3[] vertices, int[] triangles) Extract(ShapeVoxels voxels) {
-            int count = voxels.Count, channels = voxels.Channels;
-            int[] coords = voxels.Coords;
-            float[] f = voxels.Features;
-            int resolution = voxels.Resolution;
-            float margin = voxels.VoxelMargin, size = 1f / resolution;
+            using var mesh = Extract(voxels, Allocator.TempJob);
+            return (mesh.Vertices.AsArray().Reinterpret<Vector3>().ToArray(), mesh.Faces.AsArray().Reinterpret<int>(12).ToArray());
+        }
 
-            var vertices = new Vector3[count];
-            var split = new float[count];
-            var index = new Dictionary<long, int>(count);
-            for (int n = 0; n < count; n++) {
-                int row = n * channels;
-                float Dual(int axis) => (1 + 2 * margin) * Sigmoid(f[row + axis]) - margin;
-                vertices[n] = new Vector3((coords[3 * n] + Dual(0)) * size - 0.5f, (coords[3 * n + 1] + Dual(1)) * size - 0.5f,
-                    (coords[3 * n + 2] + Dual(2)) * size - 0.5f);
-                split[n] = Softplus(f[row + 6]);
-                index[Key(coords[3 * n], coords[3 * n + 1], coords[3 * n + 2], resolution)] = n;
-            }
+        internal static TriangleMesh Extract(ShapeVoxels voxels, Allocator allocator) {
+            using var coords = new NativeArray<int>(voxels.Coords, Allocator.TempJob);
+            using var features = new NativeArray<float>(voxels.Features, Allocator.TempJob);
+            using var map = new BrickMap(voxels.Resolution, Allocator.TempJob);
+            var mesh = new TriangleMesh(allocator);
+            new ExtractJob {
+                Coords = coords, Features = features, Channels = voxels.Channels, Resolution = voxels.Resolution,
+                Margin = voxels.VoxelMargin, Map = map, Mesh = mesh
+            }.Schedule().Complete();
+            return mesh;
+        }
 
-            var triangles = new List<int>();
-            Span<int> quad = stackalloc int[4];
-            for (int n = 0; n < count; n++) {
-                for (int axis = 0; axis < 3; axis++) {
-                    if (!(f[n * channels + 3 + axis] > 0)) {
-                        continue;
-                    }
-                    bool complete = true;
-                    for (int k = 0; k < 4 && complete; k++) {
-                        int x = coords[3 * n] + EdgeNeighbors[axis, k, 0];
-                        int y = coords[3 * n + 1] + EdgeNeighbors[axis, k, 1];
-                        int z = coords[3 * n + 2] + EdgeNeighbors[axis, k, 2];
-                        complete = x < resolution && y < resolution && z < resolution &&
-                                   index.TryGetValue(Key(x, y, z, resolution), out quad[k]);
-                    }
-                    if (!complete) {
-                        continue;
-                    }
-                    if (split[quad[0]] * split[quad[2]] > split[quad[1]] * split[quad[3]]) {
-                        triangles.Add(quad[0]); triangles.Add(quad[1]); triangles.Add(quad[2]);
-                        triangles.Add(quad[0]); triangles.Add(quad[2]); triangles.Add(quad[3]);
-                    } else {
-                        triangles.Add(quad[0]); triangles.Add(quad[1]); triangles.Add(quad[3]);
-                        triangles.Add(quad[3]); triangles.Add(quad[1]); triangles.Add(quad[2]);
+        [BurstCompile]
+        private struct ExtractJob : IJob {
+            [ReadOnly] public NativeArray<int> Coords;
+            [ReadOnly] public NativeArray<float> Features;
+            public int Channels, Resolution;
+            public float Margin;
+            public BrickMap Map;
+            public TriangleMesh Mesh;
+
+            public void Execute() {
+                int count = Coords.Length / 3;
+                for (int n = 0; n < count; n++) {
+                    int row = n * Channels;
+                    var logits = new float3(Features[row], Features[row + 1], Features[row + 2]);
+                    float3 dual = (1 + 2 * Margin) / (1 + math.exp(-logits)) - Margin;
+                    Mesh.Vertices.Add((Cell(n) + dual) * (1f / Resolution) - 0.5f);
+                    Map.TryAdd(Cell(n), n);
+                }
+                for (int n = 0; n < count; n++) {
+                    for (int axis = 0; axis < 3; axis++) {
+                        if (!(Features[n * Channels + 3 + axis] > 0)) {
+                            continue;
+                        }
+                        int4 quad = default;
+                        for (int k = 0; k < 4; k++) {
+                            quad[k] = Map.Find(Cell(n) + EdgeNeighbor(axis, k));
+                        }
+                        if (math.any(quad < 0)) {
+                            continue;
+                        }
+                        if (Split(quad.x) * Split(quad.z) > Split(quad.y) * Split(quad.w)) {
+                            Mesh.Faces.Add(quad.xyz);
+                            Mesh.Faces.Add(quad.xzw);
+                        } else {
+                            Mesh.Faces.Add(quad.xyw);
+                            Mesh.Faces.Add(quad.wyz);
+                        }
                     }
                 }
             }
-            return (vertices, triangles.ToArray());
+
+            private int3 Cell(int n) => new int3(Coords[3 * n], Coords[3 * n + 1], Coords[3 * n + 2]);
+
+            /// <summary>The split weight of a voxel: torch's softplus, which is x above 20.</summary>
+            private float Split(int n) {
+                float x = Features[n * Channels + 6];
+                return x > 20f ? x : math.log(1 + math.exp(x));
+            }
         }
 
         /// <summary>
@@ -217,12 +241,5 @@ namespace Doji.AI.Blip3D {
             }
             return turned;
         }
-
-        private static long Key(int x, int y, int z, int resolution) => ((long)x * resolution + y) * resolution + z;
-
-        private static float Sigmoid(float x) => 1f / (1f + MathF.Exp(-x));
-
-        /// <summary>torch's softplus: log(1 + e^x), and x above 20.</summary>
-        private static float Softplus(float x) => x > 20f ? x : MathF.Log(1f + MathF.Exp(x));
     }
 }

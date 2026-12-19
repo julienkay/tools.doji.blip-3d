@@ -157,6 +157,49 @@ namespace Doji.AI.Blip3D.Tests {
             File.Delete(path);
         }
 
+        /// <summary>
+        /// The textured GLB of the tiny decoders has both textures, normals and UV coordinates, no vertex colors, and at
+        /// most the target number of faces. The mesh faces out.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator TexturedGlb_HoldsTheTextures() {
+            var (shape, texture) = Decode();
+            var create = TexturedMesh.CreateAsync(shape, texture, targetFaces: 5000, textureSize: 256);
+            while (!create.IsCompleted) {
+                yield return null;
+            }
+            using var textured = create.Result;
+            var v = textured.Mesh.vertices;
+            int[] t = textured.Mesh.triangles;
+            double volume = 0;
+            for (int i = 0; i < t.Length; i += 3) {
+                volume += Vector3.Dot(v[t[i]], Vector3.Cross(v[t[i + 1]], v[t[i + 2]])) / 6;
+            }
+            Assert.That(volume, Is.GreaterThan(0));
+            Assert.That(t.Length, Is.LessThanOrEqualTo(3 * 5000));
+
+            string path = Path.Combine(Path.GetTempPath(), "blip3d_tiny_textured_test.glb");
+            var task = GlbExport.SaveAsync(path, textured);
+            while (!task.IsCompleted) {
+                yield return null;
+            }
+            Assert.That(task.Result, Is.True);
+            var json = GlbJson(path);
+            Assert.That(json.images.Select(i => i.mimeType), Is.EqualTo(new[] { "image/png", "image/png" }));
+            Assert.That(json.meshes[0].primitives.Length, Is.EqualTo(textured.Mesh.subMeshCount));
+            foreach (var primitive in json.meshes[0].primitives) {
+                Assert.That(primitive.attributes.TEXCOORD_0, Is.GreaterThanOrEqualTo(0), "UV coordinates");
+                Assert.That(primitive.attributes.NORMAL, Is.GreaterThanOrEqualTo(0), "normals");
+                Assert.That(primitive.attributes.COLOR_0, Is.EqualTo(-1), "vertex colors");
+            }
+            foreach (var material in json.materials) {
+                var pbr = material.pbrMetallicRoughness;
+                Assert.That(json.textures[pbr.baseColorTexture.index].source, Is.EqualTo(0));
+                Assert.That(json.textures[pbr.metallicRoughnessTexture.index].source, Is.EqualTo(1));
+            }
+            File.Delete(path);
+        }
+
         [Test]
         public void Prepare_SplitsTransparentFaces([Values(0, 10, 100, 200)] int transparent) {
             const int faces = 200;
@@ -203,13 +246,16 @@ namespace Doji.AI.Blip3D.Tests {
 
         // The parts of the glTF JSON that the test reads, for JsonUtility.
 #pragma warning disable CS0649
-        [System.Serializable] private class Gltf { public Accessor[] accessors; public GltfMesh[] meshes; public GltfMaterial[] materials; }
+        [System.Serializable] private class Gltf { public Accessor[] accessors; public GltfMesh[] meshes; public GltfMaterial[] materials; public Image[] images; public GltfTexture[] textures; }
         [System.Serializable] private class Accessor { public int count; }
         [System.Serializable] private class GltfMesh { public Primitive[] primitives; }
         [System.Serializable] private class Primitive { public Attributes attributes; public int indices = -1; }
-        [System.Serializable] private class Attributes { public int POSITION = -1, NORMAL = -1, COLOR_0 = -1; }
+        [System.Serializable] private class Attributes { public int POSITION = -1, NORMAL = -1, COLOR_0 = -1, TEXCOORD_0 = -1; }
         [System.Serializable] private class GltfMaterial { public Pbr pbrMetallicRoughness; }
-        [System.Serializable] private class Pbr { public float metallicFactor = 1, roughnessFactor = 1; }
+        [System.Serializable] private class Pbr { public float metallicFactor = 1, roughnessFactor = 1; public TextureRef baseColorTexture, metallicRoughnessTexture; }
+        [System.Serializable] private class TextureRef { public int index = -1; }
+        [System.Serializable] private class Image { public string mimeType; }
+        [System.Serializable] private class GltfTexture { public int source = -1; }
 #pragma warning restore CS0649
     }
 }

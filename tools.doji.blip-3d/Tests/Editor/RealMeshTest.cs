@@ -26,7 +26,10 @@ namespace Doji.AI.Blip3D.Tests {
             return Write(shape, texture);
         }
 
-        /// <summary>Writes the textured mesh as OBJ and PNG preview, and the GLB file, to .cache/real.</summary>
+        /// <summary>
+        /// Writes the full-detail mesh as OBJ and PNG preview, and the textured mesh as GLB and PNG preview, to
+        /// .cache/real. Logs the time of each step.
+        /// </summary>
         internal static IEnumerator Write(ShapeVoxels shape, TextureVoxels texture) {
             string stem = Path.Combine(CacheFiles.Root, "real", "shape_" + Caption.Replace(' ', '_'));
             var watch = Stopwatch.StartNew();
@@ -36,12 +39,34 @@ namespace Doji.AI.Blip3D.Tests {
             MeshPreview.Render(mesh, stem + "_textured_mesh.png");
             UnityEngine.Object.DestroyImmediate(mesh);
 
+            TexturedMesh textured;
+            using (var steps = new TexturedMesh.Steps()) {
+                void Log(string step) {
+                    Debug.Log($"{step}: {watch.ElapsedMilliseconds} ms");
+                    watch.Restart();
+                }
+                watch.Restart();
+                steps.Extract(shape);
+                Log($"Extract ({steps.Surface.Faces.Length} faces)");
+                steps.Remesh(shape.Resolution);
+                Log($"Remesh ({steps.Shell.Faces.Length} faces)");
+                int rounds = steps.Simplify(200_000);
+                Log($"Simplify ({steps.Shell.Faces.Length} faces, {rounds} rounds)");
+                steps.Unwrap();
+                Log($"Unwrap ({steps.Unwrapped.Positions.Length} vertices)");
+                textured = steps.Bake(texture, 2048);
+                Log("Bake");
+            }
+            MeshPreview.Render(textured.Mesh, stem + "_glb.png", texture: textured.BaseColor);
+            File.WriteAllBytes(stem + "_base_color.png", UnityEngine.ImageConversion.EncodeToPNG(textured.BaseColor));
+
             string glb = stem + ".glb";
             watch.Restart();
-            var task = GlbExport.SaveAsync(glb, shape, texture);
+            var task = GlbExport.SaveAsync(glb, textured);
             while (!task.IsCompleted) {
                 yield return null;
             }
+            textured.Dispose();
             Assert.That(task.Result, Is.True);
             Debug.Log($"Wrote {glb} ({new FileInfo(glb).Length / 1e6:F1} MB) in {watch.ElapsedMilliseconds} ms");
         }

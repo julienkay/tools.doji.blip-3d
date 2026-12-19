@@ -1,31 +1,29 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using GLTFast.Export;
 using GLTFast.Logging;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using GltfMaterial = GLTFast.Schema.Material;
 
 namespace Doji.AI.Blip3D {
 
-    /// <summary>
-    /// Writes the mesh of a generation to a binary glTF file (GLB) with glTFast: the mesh of the
-    /// <see cref="ShapeDecoder"/> with the PBR attributes of the <see cref="TextureDecoder"/>.
-    /// </summary>
+    /// <summary>Writes the mesh of a generation to a binary glTF file (GLB) with glTFast.</summary>
     /// <remarks>
     /// <para>
-    /// The base color and alpha are the vertex colors (<c>COLOR_0</c>), which glTF multiplies with the material's base
-    /// color. glTF has no per-vertex metallic and roughness, so the material holds their mean over the vertices.
-    /// TRELLIS.2's <c>to_glb</c> instead bakes the attributes into textures on a UV atlas of a simplified mesh.
+    /// With texture voxels, the file holds a <see cref="TexturedMesh"/>: the simplified mesh with a base color texture
+    /// and a metallic-roughness texture, as blip3d's <c>export_glb</c> writes it. Opaque faces are single-sided and
+    /// transparent ones double-sided and blended. The textures are PNG images, where blip3d writes WebP.
     /// </para>
     /// <para>
-    /// Faces are opaque or blended as blip3d's export splits them: a face is transparent if the mean alpha of its
-    /// corners is below 200 / 255. With few transparent faces (fewer than 64, or than 0.3 % of the faces) the whole
-    /// mesh is opaque; with only transparent faces it is blended; otherwise the mesh has an opaque and a blended
-    /// primitive. Both are double-sided, as TRELLIS.2's <c>to_glb</c> without remeshing, because the mesh has holes.
-    /// The axes are those of TRELLIS.2's GLB files (see <see cref="Axes"/>).
+    /// The overload for a <see cref="Mesh"/> writes the mesh of <see cref="FlexibleDualGrid.ToMesh"/> at full detail.
+    /// Its base color and alpha are the vertex colors (<c>COLOR_0</c>). glTF has no per-vertex metallic and roughness,
+    /// so the material holds their mean over the vertices.
     /// </para>
+    /// <para>The axes are those of TRELLIS.2's GLB files (see <see cref="Axes"/>).</para>
     /// </remarks>
     public static class GlbExport {
 
@@ -33,16 +31,38 @@ namespace Doji.AI.Blip3D {
         private const int MinTransparentFaces = 64;
         private const float MinTransparentFraction = 0.003f;
 
-        /// <summary>Writes the mesh of <paramref name="shape"/>, colored by <paramref name="texture"/> if not null, to
-        /// <paramref name="path"/>.</summary>
+        /// <summary>
+        /// Writes the mesh of <paramref name="shape"/> to <paramref name="path"/>: with textures made from
+        /// <paramref name="texture"/>, or at full detail without colors if that is null.
+        /// </summary>
         /// <returns>Whether glTFast wrote the file.</returns>
         public static async Task<bool> SaveAsync(string path, ShapeVoxels shape, TextureVoxels texture = null) {
-            var mesh = FlexibleDualGrid.ToMesh(shape, texture);
+            if (texture != null) {
+                using var textured = await TexturedMesh.CreateAsync(shape, texture);
+                return await SaveAsync(path, textured);
+            }
+            var mesh = FlexibleDualGrid.ToMesh(shape);
             try {
                 return await SaveAsync(path, mesh);
             } finally {
                 UnityEngine.Object.DestroyImmediate(mesh);
             }
+        }
+
+        /// <summary>Writes <paramref name="mesh"/> with its textures to <paramref name="path"/>.</summary>
+        /// <returns>Whether glTFast wrote the file.</returns>
+        public static async Task<bool> SaveAsync(string path, TexturedMesh mesh) {
+            var color = EncodeAsync(mesh.BaseColor, GraphicsFormat.R8G8B8A8_SRGB);
+            var surface = EncodeAsync(mesh.MetallicRoughness, GraphicsFormat.R8G8B8A8_UNorm);
+            var images = new[] { new PngImage("baseColor.png", await color), new PngImage("metallicRoughness.png", await surface) };
+            var materials = new List<GltfMaterial>();
+            if (mesh.HasOpaqueFaces) {
+                materials.Add(Material("opaque", GltfMaterial.AlphaMode.Opaque, false, 1, 1));
+            }
+            if (mesh.HasTransparentFaces) {
+                materials.Add(Material("translucent", GltfMaterial.AlphaMode.Blend, true, 1, 1));
+            }
+            return await WriteAsync(path, mesh.Mesh, materials, images, VertexAttributeUsage.Normal | VertexAttributeUsage.TexCoord0);
         }
 
         /// <summary>
@@ -52,14 +72,38 @@ namespace Doji.AI.Blip3D {
         /// <returns>Whether glTFast wrote the file.</returns>
         public static async Task<bool> SaveAsync(string path, Mesh mesh) {
             var export = Prepare(mesh, out var materials);
+            try {
+                return await WriteAsync(path, export, materials, null, VertexAttributeUsage.Normal | VertexAttributeUsage.Color);
+            } finally {
+                UnityEngine.Object.DestroyImmediate(export);
+            }
+        }
+
+        /// <summary>Writes a mesh with one material per submesh.</summary>
+        /// <param name="path">The file to write.</param>
+        /// <param name="mesh">The mesh.</param>
+        /// <param name="materials">The material of each submesh.</param>
+        /// <param name="images">The base color and metallic-roughness images of all materials, or null.</param>
+        /// <param name="attributes">The vertex attributes to keep besides the position.</param>
+        private static async Task<bool> WriteAsync(string path, Mesh mesh, List<GltfMaterial> materials, PngImage[] images,
+            VertexAttributeUsage attributes) {
             var units = new List<Material>();
             try {
                 var writer = new GltfWriter(new ExportSettings {
                     Format = GltfFormat.Binary,
                     FileConflictResolution = FileConflictResolution.Overwrite,
-                    PreservedVertexAttributes = VertexAttributeUsage.Normal | VertexAttributeUsage.Color,
+                    PreservedVertexAttributes = attributes,
                     Deterministic = true,
                 }, logger: new ConsoleLogger());
+                if (images != null) {
+                    int sampler = writer.AddSampler(images[0].FilterMode, images[0].WrapModeU, images[0].WrapModeV);
+                    int color = writer.AddTexture(writer.AddImage(images[0]), sampler);
+                    int surface = writer.AddTexture(writer.AddImage(images[1]), sampler);
+                    foreach (var material in materials) {
+                        material.pbrMetallicRoughness.baseColorTexture = new GLTFast.Schema.TextureInfo { index = color };
+                        material.pbrMetallicRoughness.metallicRoughnessTexture = new GLTFast.Schema.TextureInfo { index = surface };
+                    }
+                }
                 var ids = new int[materials.Count];
                 for (int i = 0; i < materials.Count; i++) {
                     // glTFast keys materials by their Unity object; the exporter below ignores its shader and values.
@@ -68,15 +112,21 @@ namespace Doji.AI.Blip3D {
                     writer.AddMaterial(unit, out ids[i], new FixedMaterialExport(materials[i]));
                 }
                 uint node = writer.AddNode(name: "BLIP-3D");
-                writer.AddMeshToNode((int)node, export, ids, null);
+                writer.AddMeshToNode((int)node, mesh, ids, null);
                 writer.AddScene(new[] { node }, "BLIP-3D");
                 return await writer.SaveToFileAndDispose(path);
             } finally {
-                UnityEngine.Object.DestroyImmediate(export);
                 foreach (var unit in units) {
                     UnityEngine.Object.DestroyImmediate(unit);
                 }
             }
+        }
+
+        /// <summary>Encodes the first mip level of a texture as PNG on a worker thread.</summary>
+        private static Task<byte[]> EncodeAsync(Texture2D texture, GraphicsFormat format) {
+            var pixels = texture.GetPixels32();
+            uint width = (uint)texture.width, height = (uint)texture.height;
+            return Task.Run(() => ImageConversion.EncodeArrayToPNG(pixels, format, width, height));
         }
 
         /// <summary>
@@ -126,7 +176,7 @@ namespace Doji.AI.Blip3D {
             var submeshes = new List<List<int>>();
             if (opaque.Count > 0) {
                 submeshes.Add(opaque);
-                // Double-sided: the mesh has holes (no hole filling yet), through which its inside shows.
+                // Double-sided: the decoded mesh has holes, through which its inside shows.
                 materials.Add(Material("opaque", GltfMaterial.AlphaMode.Opaque, true, metallic, roughness));
             }
             if (transparent.Count > 0) {
@@ -152,6 +202,37 @@ namespace Doji.AI.Blip3D {
             };
             material.SetAlphaMode(mode);
             return material;
+        }
+
+        /// <summary>An image that is already encoded.</summary>
+        private sealed class PngImage : ImageExportBase {
+
+            private readonly byte[] _data;
+
+            public PngImage(string fileName, byte[] data) {
+                FileName = fileName;
+                _data = data;
+            }
+
+            public override string FileName { get; }
+
+            public override string MimeType => "image/png";
+
+            public override FilterMode FilterMode => FilterMode.Trilinear;
+
+            public override TextureWrapMode WrapModeU => TextureWrapMode.Repeat;
+
+            public override TextureWrapMode WrapModeV => TextureWrapMode.Repeat;
+
+            public override bool Write(string filePath, bool overwrite) {
+                if (!overwrite && File.Exists(filePath)) {
+                    return false;
+                }
+                File.WriteAllBytes(filePath, _data);
+                return true;
+            }
+
+            public override byte[] GetData() => _data;
         }
 
         /// <summary>A glTF material made in advance, whatever the Unity material.</summary>
