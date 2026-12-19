@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
 using Unity.InferenceEngine;
+using Unity.Mathematics;
 using Debug = UnityEngine.Debug;
 
 namespace Doji.AI.Blip3D.Tests {
@@ -15,7 +16,7 @@ namespace Doji.AI.Blip3D.Tests {
     /// </summary>
     public class QwenEncoderTokensTest {
 
-        private static QwenEncoder Open(string file) {
+        internal static QwenEncoder Open(string file) {
             try {
                 return QwenEncoder.FromSingleFile(QwenEncoder.DefaultModelId, file, BackendType.GPUCompute);
             } catch (Exception e) when (e is System.IO.FileNotFoundException or InvalidOperationException) {
@@ -39,6 +40,29 @@ namespace Doji.AI.Blip3D.Tests {
                 var (actualIds, actualKept) = encoder.Tokenize(caption, template);
                 Assert.That(actualIds, Is.EqualTo(ids), $"ids of template {template}, {columns[1]}");
                 Assert.That(actualKept, Is.EqualTo(kept), $"kept tokens of template {template}, {columns[1]}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The tokens of the image conditioning against blip3d, for one and several images.
+    /// tools/tiny_pipelines/make_tiny_vision.py writes the reference.
+    /// </summary>
+    public class QwenImageTokensTest {
+
+        [Test]
+        public void ImagePrompt_GivesTheIdsAndKeptTokensOfBlip3d() {
+            using var encoder = QwenEncoderTokensTest.Open(QwenEncoder.DefaultFile);
+            var lines = UnityEngine.Resources.Load<UnityEngine.TextAsset>("qwen_image_tokens").text
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(lines.Length, Is.EqualTo(2));
+            foreach (string line in lines) {
+                int[][] columns = line.Split('\t').Select(c => c.Split(' ').Select(int.Parse).ToArray()).ToArray();
+                var grids = Enumerable.Range(0, columns[0].Length / 2).Select(i => new int2(columns[0][2 * i], columns[0][2 * i + 1])).ToArray();
+                var prompt = encoder.ImagePrompt(grids);
+                Assert.That(prompt.Ids, Is.EqualTo(columns[1]));
+                Assert.That(Enumerable.Range(0, prompt.Ids.Length).Where(i => encoder.Conditions(prompt.Ids[i])), Is.EqualTo(columns[2]));
+                Assert.That(prompt.Views.Count(v => v >= 0), Is.EqualTo(grids.Sum(g => g.x * g.y)));
             }
         }
     }

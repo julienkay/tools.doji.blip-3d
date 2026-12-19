@@ -30,6 +30,10 @@ files of `julienkay/BLIP-3D-gguf`.
 - `tiny_trellis2_tex_dec_f16.gguf`: a tiny random TRELLIS.2 texture decoder, a `SparseUnetVaeDecoder` with the levels
   of the shape decoder that takes its subdivisions from it, with 6 outputs (base color, metallic, roughness, alpha), in
   float16 as `tex_dec_next_dc_f16c32_fp16`.
+- `tiny_dinov3.gguf`: a tiny random DINOv3 vision transformer, laid out as the file of `tools/convert_dino.py`.
+- `tiny_qwen3vl.gguf` and `tiny_mmproj_qwen3vl.gguf`: the language model and the vision tower of a tiny random
+  Qwen3-VL, with the tensor names of llama.cpp. The language model has no tokenizer.
 
 The tests of [tools.doji.blip-3d](https://github.com/julienkay/tools.doji.blip-3d) use them.
-`tools/tiny_pipelines/make_tiny_ss.py`, `make_tiny_shape.py`, `make_tiny_ss_dec.py` and `make_tiny_shape_dec.py` in that repository make them.
+`tools/tiny_pipelines/make_tiny_ss.py`, `make_tiny_shape.py`, `make_tiny_ss_dec.py`,
+`make_tiny_shape_dec.py` and `make_tiny_vision.py` in that repository make them.

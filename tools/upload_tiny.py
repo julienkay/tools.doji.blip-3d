@@ -10,7 +10,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = "doji-tech/tiny-blip3d-ss-gguf"
 FILES = ["tiny_blip3d_ss.gguf", "tiny_blip3d_ss_q8_0.gguf", "tiny_trellis_ss_dec.gguf", "tiny_blip3d_shape.gguf",
          "tiny_trellis2_shape_dec.gguf", "tiny_trellis2_shape_dec_f16.gguf",
-         "tiny_blip3d_tex.gguf", "tiny_trellis2_tex_dec_f16.gguf"]
+         "tiny_blip3d_tex.gguf", "tiny_trellis2_tex_dec_f16.gguf",
+         "tiny_dinov3.gguf", "tiny_qwen3vl.gguf", "tiny_mmproj_qwen3vl.gguf"]
 
 api = HfApi()
 api.create_repo(REPO, repo_type="model", exist_ok=True)

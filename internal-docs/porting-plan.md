@@ -76,8 +76,30 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
    `HoleFilling` is CuMesh's `fill_holes`, a step of the GLB post-process (step 8).
 6. Texture decoder, vertex colours and PBR attributes on the mesh.
    Done. The texture decoder (`tex_dec_next_dc_f16c32_fp16`, `tools/convert_shape_decoder.py --decoder tex`, 948 MB in float16 or 504 MB in Q8_0) has the levels of the shape decoder without `to_subdiv`: it follows the shape decoder's subdivisions, as blip3d's `decode` passes `guide_subs`. `SparseDecoder` runs the levels of both; `ShapeVoxels.Subdivisions` keeps the voxels of each level for `TextureDecoder`. Its output (base color, metallic, roughness, alpha, times 0.5 plus 0.5) is on the voxels of the shape decoder, in the same order. Each mesh vertex is the dual vertex of one voxel, so `FlexibleDualGrid.ToMesh(shape, texture)` gives each vertex the attributes of its voxel: base color and alpha as the vertex color, metallic and roughness as TEXCOORD1. blip3d's GLB export samples the voxel grid at the surface and bakes a texture instead, as `TexturedMesh` does (step 8). `TinyTextureDecoderTest` checks the decoder against upstream. On the chair of RealShapeTest the Q8_0 decoder differs from the float16 one by 0.003 on average.
-7. Conditioning: DINOv3 (image input), then Qwen3-VL (text and image input). Until then, fixtures of the conditioning tokens drive the flows.
-   Text input is done: `QwenEncoder` runs the language model of `Qwen/Qwen3-VL-2B-Instruct-GGUF` (Q4_K_M by default) through `LlamaGguf.HiddenStates` of tools.doji.transformers, with blip3d's prompt templates, chat text and structural-token filter. `QwenEncoderTokensTest` checks the token ids and the kept tokens against blip3d with the processor of Qwen3-VL-2B-Instruct (tools/make_qwen_tokens.py). The layers themselves are checked against transformers by the FLUX.3 tests of tools.doji.diffusers. "a red chair" through the encoder, the SS tower and its decoder gives a chair (`RealQwenEncoderTest`). Image input still needs the vision tower of Qwen3-VL and DINOv3.
+7. Conditioning: DINOv3 (image input), then Qwen3-VL (text and image input). Done.
+   Text input is done: `QwenEncoder` runs the language model of `Qwen/Qwen3-VL-2B-Instruct-GGUF` (Q4_K_M by default) through `LlamaGguf.HiddenStates` of tools.doji.transformers, with blip3d's prompt templates, chat text and structural-token filter. `QwenEncoderTokensTest` checks the token ids and the kept tokens against blip3d with the processor of Qwen3-VL-2B-Instruct (tools/make_qwen_tokens.py). The layers themselves are checked against transformers by the FLUX.3 tests of tools.doji.diffusers. "a red chair" through the encoder, the SS tower and its decoder gives a chair (`RealQwenEncoderTest`).
+   Image input is done for one to four views. `ConditionEncoder` is blip3d's `CondEncoder`: it runs DINOv3, the vision tower and the language model one after the other, and each leaves the GPU before the next one starts.
+
+   | Part | Here | Check |
+   | --- | --- | --- |
+   | Crop, black background, resize | `ConditionImage`, `ImageResize` (Pillow's 8-bit bicubic and Lanczos filters as Burst jobs) | `ConditionImageTest`: the same bytes as Pillow |
+   | DINOv3 tokens | `DinoEncoder`, `VisionGguf.BuildDino` (tools/convert_dino.py) | `TinyVisionTest`, and `RealImageTest` against the float32 weights in transformers (tools/make_dino_reference.py) |
+   | Vision tower of Qwen3-VL | `QwenVisionEncoder`, `VisionGguf.BuildQwen`, on the `mmproj` file of `Qwen/Qwen3-VL-2B-Instruct-GGUF` | `TinyVisionTest` |
+   | Language model with images | `QwenEncoder.EncodeImagesAsync`, `LlamaGguf.VisionInputs` of tools.doji.transformers (DeepStack, multimodal RoPE) | `TinyVisionTest`; `QwenImageTokensTest` for the ids and the kept tokens |
+
+   The patch embeddings are matrix products on patches that the CPU cuts, not convolutions. One language graph serves text and images: for text, the image features are a single row of zeros.
+
+   One difference from upstream: a single picture of more than 1024 x 1024 pixels shrinks to that size for Qwen3-VL (`MaxPixels` in `QwenVisionEncoder`). Upstream has no limit there, so the number of tokens, and the VRAM, would grow with the picture.
+
+   The files are Q4_K_M for the language model and Q8_0 for DINOv3 and the vision tower. On the test picture, the voxels of the sparse structure stage have this intersection over union with those from the Q8_0 language model and Q8_0 DINOv3 (`RealImageTest.SmallerEncoders_GiveNearlyTheSameVoxels`):
+
+   | Language model | DINOv3 | Intersection over union |
+   | --- | --- | --- |
+   | Q4_K_M | Q8_0 | 0.976 |
+   | Q8_0 | Q4_K | 0.771 |
+   | Q4_K_M | Q4_K | 0.796 |
+
+   `RealImageTest` runs a picture through the whole cascade to a GLB file. No output of upstream on a real picture was compared: the checks against upstream use tiny random models, and DINOv3 with its real weights.
 8. Texture baking and GLB export, the 1024³ cascade, Samples, docs.
    GLB export is done, with the post-process of o_voxel's `to_glb` and blip3d's `_export_glb_split`. `TexturedMesh.CreateAsync` runs these steps as Burst jobs on the CPU, with the parameters of upstream:
 

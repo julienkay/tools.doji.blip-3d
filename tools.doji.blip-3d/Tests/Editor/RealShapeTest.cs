@@ -29,33 +29,41 @@ namespace Doji.AI.Blip3D.Tests {
         /// </summary>
         [UnityTest]
         public IEnumerator Caption_GivesAShapeLatent([Values("blip3d_shape_q4_k.gguf")] string file) {
-            var (shape, texture) = Generate(file);
+            var (shape, texture) = Generate(Caption, () => {
+                using var encoder = QwenEncoder.FromSingleFile(QwenEncoder.DefaultModelId, QwenEncoder.DefaultFile, Backend);
+                return SyncTask.Run(encoder.EncodeTextAsync(Caption, sync: true));
+            }, StageParams.TextSparseStructure, StageParams.TextTexture, file);
             if (shape == null) {
                 yield break;
             }
-            VoxelCache.Save(RealMeshTest.VoxelsPath, shape, texture);
-            yield return RealMeshTest.Write(shape, texture);
+            VoxelCache.Save(RealMeshTest.Stem(Caption) + ".voxels", shape, texture);
+            yield return RealMeshTest.Write(Caption, shape, texture);
         }
 
-        /// <summary>The cascade: the decoded shape, and its texture when the texture files are there.</summary>
-        private static (ShapeVoxels shape, TextureVoxels texture) Generate(string file) {
+        /// <summary>
+        /// The cascade from the record of <paramref name="encode"/>: the decoded shape, and its texture when the texture
+        /// files are there. <paramref name="name"/> names the files in .cache/real.
+        /// </summary>
+        internal static (ShapeVoxels shape, TextureVoxels texture) Generate(string name, System.Func<ConditionRecord> encode,
+            StageParams structureParams, StageParams textureParams, string file = "blip3d_shape_q4_k.gguf") {
+            string stem = "shape_" + name.Replace(' ', '_');
             var owned = new List<Tensor>();
             try {
                 using var shape = OpenShape(file);
-                ConditionRecord record;
-                using (var encoder = QwenEncoder.FromSingleFile(QwenEncoder.DefaultModelId, QwenEncoder.DefaultFile, Backend)) {
-                    record = encoder.EncodeTextAsync(Caption, sync: true).Result;
-                    owned.Add(record.Qwen);
+                var record = encode();
+                owned.Add(record.Qwen);
+                if (record.Dino != null) {
+                    owned.Add(record.Dino);
                 }
                 Tensor<float> structure;
                 using (var tower = RealSparseStructureTest.Open("blip3d_ss_q4_k.gguf")) {
                     var noise = new Tensor<float>(new TensorShape(1, Channels, Resolution, Resolution, Resolution),
                         RealSparseStructureTest.Gaussian(Channels * Resolution * Resolution * Resolution, 0));
                     owned.Add(noise);
-                    structure = SyncTask.Run(tower.SampleSparseStructureAsync(record, noise, StageParams.TextSparseStructure, sync: true));
+                    structure = SyncTask.Run(tower.SampleSparseStructureAsync(record, noise, structureParams, sync: true));
                     owned.Add(structure);
                 }
-                var voxels = RealSparseStructureTest.Decode(structure, "shape_" + Caption.Replace(' ', '_'));
+                var voxels = RealSparseStructureTest.Decode(structure, stem);
                 if (voxels == null) {
                     Assert.Ignore("The sparse structure decoder is missing.");
                 }
@@ -76,12 +84,12 @@ namespace Doji.AI.Blip3D.Tests {
                 Assert.That(std, Is.InRange(0.2, 5.0));
 
                 shape.Unload();
-                var f16 = DecodeShape(latent, voxels, "shape_" + Caption.Replace(' ', '_'), "trellis2_shape_dec_f16.gguf");
-                var q8 = DecodeShape(latent, voxels, "shape_" + Caption.Replace(' ', '_') + "_q8_0", "trellis2_shape_dec_q8_0.gguf");
+                var f16 = DecodeShape(latent, voxels, stem, "trellis2_shape_dec_f16.gguf");
+                var q8 = DecodeShape(latent, voxels, stem + "_q8_0", "trellis2_shape_dec_q8_0.gguf");
                 if (f16 != null && q8 != null) {
                     CompareDecoders(f16, q8);
                 }
-                return (f16, f16 != null ? Texture(record, voxels, latent, f16, owned) : null);
+                return (f16, f16 != null ? Texture(record, voxels, latent, f16, textureParams, owned) : null);
             } finally {
                 owned.ForEach(o => o.Dispose());
             }
@@ -91,10 +99,11 @@ namespace Doji.AI.Blip3D.Tests {
 
         /// <summary>
         /// The texture stage on the shape: the texture tower (tools/convert_tower.py tex) samples the texture latent with
-        /// the text preset, then the texture decoder (tools/convert_shape_decoder.py --decoder tex) gives the attributes
+        /// the preset of the modality, then the texture decoder (tools/convert_shape_decoder.py --decoder tex) gives the attributes
         /// of the voxels of <paramref name="shape"/>, in float16 and in Q8_0. Writes the colored mesh to .cache/real.
         /// </summary>
-        private static TextureVoxels Texture(ConditionRecord record, VoxelGrid voxels, Tensor<float> shapeLatent, ShapeVoxels shape, List<Tensor> owned) {
+        private static TextureVoxels Texture(ConditionRecord record, VoxelGrid voxels, Tensor<float> shapeLatent, ShapeVoxels shape,
+            StageParams parameters, List<Tensor> owned) {
             string towerPath = System.IO.Path.Combine(CacheFiles.Root, "gguf", TextureTowerFile);
             string f16Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_f16.gguf");
             string q8Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_q8_0.gguf");
@@ -110,11 +119,11 @@ namespace Doji.AI.Blip3D.Tests {
                     RealSparseStructureTest.Gaussian(voxels.Count * channels, 2));
                 owned.Add(noise);
                 var watch = Stopwatch.StartNew();
-                latent = SyncTask.Run(tower.SampleTextureAsync(record, voxels, shapeLatent, noise, StageParams.TextTexture, sync: true));
+                latent = SyncTask.Run(tower.SampleTextureAsync(record, voxels, shapeLatent, noise, parameters, sync: true));
                 owned.Add(latent);
                 float[] values = latent.DownloadToArray();
                 double mean = values.Average(), std = System.Math.Sqrt(values.Average(v => (v - mean) * (v - mean)));
-                Debug.Log($"{TextureTowerFile}: {StageParams.TextTexture.Steps} steps in {watch.ElapsedMilliseconds} ms (with the upload); " +
+                Debug.Log($"{TextureTowerFile}: {parameters.Steps} steps in {watch.ElapsedMilliseconds} ms (with the upload); " +
                           $"latent mean {mean:F3}, std {std:F3}");
                 Assert.That(values.All(float.IsFinite));
                 Assert.That(std, Is.InRange(0.2, 5.0));

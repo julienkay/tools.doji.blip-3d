@@ -8,30 +8,32 @@ using Debug = UnityEngine.Debug;
 namespace Doji.AI.Blip3D.Tests {
 
     /// <summary>
-    /// The mesh, preview, OBJ and GLB of the chair of <see cref="RealShapeTest"/>, from the voxels that test saved in
-    /// .cache/real. It runs no model, so a change to the mesh or the export takes seconds to check.
+    /// The mesh, preview, OBJ and GLB of the objects of <see cref="RealShapeTest"/> and <see cref="RealImageTest"/>, from
+    /// the voxels those tests saved in .cache/real. It runs no model, so a change to the mesh or the export takes seconds to check.
     /// </summary>
     public class RealMeshTest {
 
         internal const string Caption = "a red chair";
 
-        internal static string VoxelsPath => Path.Combine(CacheFiles.Root, "real", "shape_" + Caption.Replace(' ', '_') + ".voxels");
+        /// <summary>The path, without its extension, of the files of the object <paramref name="name"/>.</summary>
+        internal static string Stem(string name) => Path.Combine(CacheFiles.Root, "real", "shape_" + name.Replace(' ', '_'));
 
         [UnityTest]
-        public IEnumerator CachedVoxels_GiveTheMeshAndGlb() {
-            if (!File.Exists(VoxelsPath)) {
-                Assert.Ignore($"No cached voxels at {VoxelsPath}: run RealShapeTest first.");
+        public IEnumerator CachedVoxels_GiveTheMeshAndGlb([Values(Caption, RealImageTest.Picture)] string name) {
+            string path = Stem(name) + ".voxels";
+            if (!File.Exists(path)) {
+                Assert.Ignore($"No cached voxels at {path}: run RealShapeTest or RealImageTest first.");
             }
-            var (shape, texture) = VoxelCache.Load(VoxelsPath);
-            return Write(shape, texture);
+            var (shape, texture) = VoxelCache.Load(path);
+            return Write(name, shape, texture);
         }
 
         /// <summary>
         /// Writes the full-detail mesh as OBJ and PNG preview, and the textured mesh as GLB and PNG preview, to
         /// .cache/real. Logs the time of each step.
         /// </summary>
-        internal static IEnumerator Write(ShapeVoxels shape, TextureVoxels texture) {
-            string stem = Path.Combine(CacheFiles.Root, "real", "shape_" + Caption.Replace(' ', '_'));
+        internal static IEnumerator Write(string name, ShapeVoxels shape, TextureVoxels texture) {
+            string stem = Stem(name);
             var watch = Stopwatch.StartNew();
             var mesh = FlexibleDualGrid.ToMesh(shape, texture);
             Debug.Log($"Mesh of {mesh.vertexCount} vertices, {mesh.triangles.Length / 3} triangles in {watch.ElapsedMilliseconds} ms");
