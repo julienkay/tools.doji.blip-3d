@@ -83,6 +83,17 @@ Error of the shape flow on the typewriter picture, against Q8_0 weights with flo
 
 The velocities of all rows use integer matmuls; the latent reference does not. Guidance amplifies the error, so Q4_K weights give another typewriter than Q8_0 from the same noise. Integer attention adds little to that. One sample of each was inspected: the Q4_K sample with integer attention had a broken corner that the others did not have.
 
+The same comparison for the texture stage, on the shape of the typewriter picture (`RealFlowTest.TextureLatents_OfEachVariant`, one sample each). The color column is the mean absolute difference of red, green and blue, which go from 0 to 1:
+
+| Weights | Attention | Noise | Latent | Color | Metallic | Roughness |
+|---|---|---|---|---|---|---|
+| Q8_0 | float32 | same | (reference) | | | |
+| Q8_0 | int8 scores | same | 4 % | 0.006 | 0.003 | 0.005 |
+| Q4_K | int8 scores | same | 25 % | 0.035 | 0.038 | 0.022 |
+| Q8_0 | int8 scores | other | 95 % | 0.095 | 0.191 | 0.088 |
+
+Q4_K gives nearly the same texture as Q8_0 here: the colors and parts match, and the wear marks differ. Other noise changes far more. The texture tower therefore stays in Q4_K.
+
 ## Order of work
 
 1. Converter: range reads to GGUF for the SS flow and its connector. Python reference for one velocity call with fixed inputs, saved as fixtures (needs a CUDA PyTorch with TRELLIS.2's flow modules only; no sparse-conv extension for this step).

@@ -107,6 +107,80 @@ namespace Doji.AI.Blip3D.Tests {
             }
         }
 
+        private static VoxelGrid Grid(Inputs inputs) {
+            const int resolution = 32;
+            var occupied = new bool[resolution * resolution * resolution];
+            for (int i = 0; i < inputs.Voxels; i++) {
+                occupied[((int)inputs.Coords[3 * i] * resolution + (int)inputs.Coords[3 * i + 1]) * resolution + (int)inputs.Coords[3 * i + 2]] = true;
+            }
+            var voxels = new VoxelGrid(resolution, occupied);
+            Assert.That(voxels.Cells.SelectMany(c => new float[] { c.x, c.y, c.z }), Is.EqualTo(inputs.Coords));
+            return voxels;
+        }
+
+        /// <summary>
+        /// Samples the texture stage on the cached shape latent with each variant, from the same noise, and compares the
+        /// latents and the decoded attributes with those of Q8_0 weights and float32 arithmetic. The last variant has other
+        /// noise: it shows how much two valid textures differ. Writes a picture of each mesh to .cache/real.
+        /// </summary>
+        [Explicit("Samples the texture stage four times.")]
+        [Test, Timeout(3600000)]
+        public void TextureLatents_OfEachVariant() {
+            const string q4 = "blip3d_tex_q4_k.gguf", q8 = "blip3d_tex_q8_0.gguf";
+            var inputs = GetInputs();
+            var voxels = Grid(inputs);
+            var variants = new (string name, string file, bool integer, int seed)[] {
+                ("q8_0_float", q8, false, 2), ("q8_0_integer", q8, true, 2), ("q4_k_integer", q4, true, 2), ("q8_0_other_noise", q8, true, 3),
+            };
+            var names = new[] { "red", "green", "blue", "metallic", "roughness", "alpha" };
+            bool products = BlockQuant.IntegerDotProducts, attention = Tower.IntegerAttention;
+            var owned = new List<Tensor>();
+            float[] referenceLatent = null, reference = null;
+            try {
+                var record = RealImageTest.Encode(owned);
+                var shapeLatent = new Tensor<float>(new TensorShape(1, voxels.Count, Channels), inputs.Latent);
+                owned.Add(shapeLatent);
+                var shape = RealShapeTest.DecodeShape(shapeLatent, voxels, "texture_variants", "trellis2_shape_dec_f16.gguf");
+                foreach (var (name, file, integer, seed) in variants) {
+                    BlockQuant.IntegerDotProducts = integer;
+                    Tower.IntegerAttention = integer;
+                    Tensor<float> latent;
+                    var watch = Stopwatch.StartNew();
+                    using (var tower = Tower.FromGguf(CacheFiles.Path("gguf", file, "tools/convert_tower.py tex --type <type>"), Backend)) {
+                        int channels = tower.Config.OutChannels;
+                        using var noise = new Tensor<float>(new TensorShape(1, voxels.Count, channels), RealSparseStructureTest.Gaussian(voxels.Count * channels, seed));
+                        latent = SyncTask.Run(tower.SampleTextureAsync(record, voxels, shapeLatent, noise, StageParams.ImageTexture, sync: true));
+                    }
+                    owned.Add(latent);
+                    float[] values = latent.DownloadToArray();
+                    referenceLatent ??= values;
+                    long milliseconds = watch.ElapsedMilliseconds;
+                    // One decoder for all variants, with the float32 arithmetic of the reference.
+                    BlockQuant.IntegerDotProducts = false;
+                    TextureVoxels texture;
+                    using (var decoder = TextureDecoder.FromGguf(CacheFiles.Path("gguf", "trellis2_tex_dec_f16.gguf", "tools/convert_shape_decoder.py --decoder tex"), Backend)) {
+                        texture = SyncTask.Run(decoder.DecodeAsync(latent, voxels, shape, sync: true));
+                    }
+                    reference ??= texture.Features;
+                    var difference = new double[names.Length];
+                    var mean = new double[names.Length];
+                    for (int i = 0; i < reference.Length; i++) {
+                        difference[i % names.Length] += Math.Abs(texture.Features[i] - reference[i]) / texture.Count;
+                        mean[i % names.Length] += texture.Features[i] / texture.Count;
+                    }
+                    Debug.Log($"TEXTURE {name}: {milliseconds} ms, latent relative RMS error {RelativeError(referenceLatent, values):F4}; mean absolute difference (mean) " +
+                        string.Join(", ", names.Select((n, c) => $"{n} {difference[c]:F4} ({mean[c]:F3})")));
+                    var mesh = FlexibleDualGrid.ToMesh(shape, texture);
+                    MeshPreview.Render(mesh, Path.Combine(CacheFiles.Root, "real", $"texture_{name}.png"));
+                    UnityEngine.Object.DestroyImmediate(mesh);
+                }
+            } finally {
+                BlockQuant.IntegerDotProducts = products;
+                Tower.IntegerAttention = attention;
+                owned.ForEach(o => o.Dispose());
+            }
+        }
+
         /// <summary>
         /// Samples the whole shape stage from the same voxels and noise with each variant, and compares the latents with
         /// the one of Q8_0 weights and float32 arithmetic. Writes a picture of each mesh to .cache/real.
@@ -115,13 +189,7 @@ namespace Doji.AI.Blip3D.Tests {
         [Test, Timeout(3600000)]
         public void ShapeLatents_OfEachVariant() {
             var inputs = GetInputs();
-            const int resolution = 32;
-            var occupied = new bool[resolution * resolution * resolution];
-            for (int i = 0; i < inputs.Voxels; i++) {
-                occupied[((int)inputs.Coords[3 * i] * resolution + (int)inputs.Coords[3 * i + 1]) * resolution + (int)inputs.Coords[3 * i + 2]] = true;
-            }
-            var voxels = new VoxelGrid(resolution, occupied);
-            Assert.That(voxels.Cells.SelectMany(c => new float[] { c.x, c.y, c.z }), Is.EqualTo(inputs.Coords));
+            var voxels = Grid(inputs);
             var variants = new (string name, string file, bool integer)[] {
                 ("q8_0_float", Q8, false), ("q8_0_integer", Q8, true), ("q4_k_float", Q4, false), ("q4_k_integer", Q4, true),
             };
