@@ -1,8 +1,8 @@
 """Converts a fetched BLIP-3D tower (tools/fetch_tower.py) to one GGUF file for the package.
 
 Quantization:
-- The linear weights of the flow blocks: --type. The default is Q8_0 for the shape tower, whose result moves far with
-  Q4_K, and Q4_K for the others. Q6_K, Q3_K and Q2_K also work.
+- The linear weights of the flow blocks: --type. The default is Q8_0 for the shape towers, whose result moves far
+  with Q4_K, and Q4_K for the others. Q6_K, Q3_K and Q2_K also work.
 - The other linear weights (timestep MLP, shared adaLN, connector): Q8_0. They run once per step or once per
   generation and are small, so a higher precision costs little.
 - The input and output layers of the flow, norms, biases, the per-block modulation, RoPE norm gains and the code
@@ -26,21 +26,26 @@ import gguf_writer
 import kquants
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RESOLUTION = {"ss": 16, "shape": 32, "tex": 32}
+RESOLUTION = {"ss": 16, "shape": 32, "tex": 32, "shape_1024": 64, "tex_1024": 64}
 FULL_PRECISION = ("flow.input_layer.weight", "flow.out_layer.weight")
 
 
 def read_bf16(path):
-    """The tensors of a bfloat16 safetensors file as float32 arrays, and its metadata."""
+    """The bfloat16 and float32 tensors of a safetensors file as float32 arrays, and its metadata."""
     with open(path, "rb") as f:
         size = struct.unpack("<Q", f.read(8))[0]
         header = json.loads(f.read(size))
-        data = np.fromfile(f, dtype=np.uint16)
+        data = np.fromfile(f, dtype=np.uint8)
     metadata = header.pop("__metadata__", {})
     out = {}
     for name, e in header.items():
-        begin, end = (o // 2 for o in e["data_offsets"])
-        out[name] = (data[begin:end].astype(np.uint32) << 16).view(np.float32).reshape(e["shape"])
+        begin, end = e["data_offsets"]
+        values = data[begin:end].tobytes()
+        if e["dtype"] == "F32":
+            array = np.frombuffer(values, np.float32)
+        else:
+            array = (np.frombuffer(values, np.uint16).astype(np.uint32) << 16).view(np.float32)
+        out[name] = array.reshape(e["shape"])
     return out, metadata
 
 
@@ -67,9 +72,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("tower", choices=sorted(RESOLUTION))
     parser.add_argument("--type", choices=["Q8_0", "Q6_K", "Q4_K", "Q3_K", "Q2_K"],
-                        help="default: Q8_0 for the shape tower, Q4_K for the others")
+                        help="default: Q8_0 for the shape towers, Q4_K for the others")
     args = parser.parse_args()
-    args.type = args.type or ("Q8_0" if args.tower == "shape" else "Q4_K")
+    kind = args.tower.removesuffix("_1024")
+    args.type = args.type or ("Q8_0" if kind == "shape" else "Q4_K")
     source = os.path.join(ROOT, ".cache", "weights", f"blip3d_{args.tower}_bf16.safetensors")
     tensors, source_meta = read_bf16(source)
     out_dir = os.path.join(ROOT, ".cache", "gguf")
@@ -90,7 +96,7 @@ def main():
         "general.source.url": f"https://huggingface.co/{source_meta.get('repo', '')}",
         "general.source.revision": source_meta.get("revision", ""),
         "general.quantization": args.type,
-        "blip3d.tower": args.tower,
+        "blip3d.tower": kind,
         "blip3d.resolution": RESOLUTION[args.tower],
     }
     gguf_writer.write_gguf(out_path, metadata, out)

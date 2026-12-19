@@ -64,6 +64,14 @@ namespace Doji.AI.Blip3D {
             DinoViews = dinoViews;
         }
 
+        /// <summary>This image record with other DINO tokens. It shares the Qwen hidden states.</summary>
+        public ConditionRecord WithDino(Tensor<float> dino, int[] dinoViews) {
+            if (Modality == Modality.Text) {
+                throw new InvalidOperationException("A text record has no DINO tokens.");
+            }
+            return ForImages(Qwen, QwenKeep, QwenRc, QwenViews, dino, dinoViews);
+        }
+
         /// <summary>A text record. Text records keep only the tokens that condition the flows.</summary>
         public static ConditionRecord ForText(Tensor<float> qwen) {
             var keep = new bool[qwen.shape[1]];

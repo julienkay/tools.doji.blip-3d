@@ -48,16 +48,29 @@ namespace Doji.AI.Blip3D.Tests {
         /// <summary>The record of the picture. Its tensors go to <paramref name="owned"/>.</summary>
         internal static ConditionRecord Encode(List<Tensor> owned) {
             var image = LoadPicture();
-            using var encoder = new ConditionEncoder(
-                OpenHub(() => QwenEncoder.FromSingleFile(backend: Backend)),
-                OpenHub(() => QwenVisionEncoder.FromSingleFile(backend: Backend)),
-                OpenDino(DinoFile));
+            using var encoder = OpenEncoder();
             var watch = Stopwatch.StartNew();
             var record = SyncTask.Run(encoder.EncodeImageAsync(image, sync: true));
             Debug.Log($"Encoded the picture to {record.QwenTokens} Qwen and {record.DinoTokens} DINO tokens in {watch.ElapsedMilliseconds} ms (with the uploads)");
             owned.Add(record.Qwen);
             owned.Add(record.Dino);
             return record;
+        }
+
+        private static ConditionEncoder OpenEncoder() => new ConditionEncoder(
+            OpenHub(() => QwenEncoder.FromSingleFile(backend: Backend)),
+            OpenHub(() => QwenVisionEncoder.FromSingleFile(backend: Backend)),
+            OpenDino(DinoFile));
+
+        /// <summary>The record of the picture for the towers on the 64³ grid. Its tensors go to
+        /// <paramref name="owned"/>.</summary>
+        internal static ConditionRecord EncodeFine(List<Tensor> owned) {
+            var image = LoadPicture();
+            using var encoder = OpenEncoder();
+            var (record, fine) = SyncTask.Run(encoder.EncodeImageForCascadeAsync(image, sync: true));
+            owned.AddRange(new Tensor[] { record.Qwen, record.Dino, fine.Dino });
+            Assert.That(fine.DinoTokens, Is.GreaterThan(3 * record.DinoTokens));
+            return fine;
         }
 
         /// <summary>The error of each token (a row of <paramref name="channels"/> values) relative to its norm.</summary>

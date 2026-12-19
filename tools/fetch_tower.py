@@ -3,7 +3,8 @@
 A tower is the conditioning connector, the view codes and one flow. The script reads the safetensors header, maps the
 v12 names to Blip3DTower names (blip3d.train.ckpt.from_v12), and reads only the tensors that inference needs. The
 training-only projector, the step counter, the complex RoPE table and the other towers' tensors stay on the server.
-It writes them, still bfloat16, to .cache/weights/blip3d_<tower>_bf16.safetensors.
+The 1024 checkpoints already have the Blip3DTower names and keep a few tensors in float32.
+It writes the tensors in their own type to .cache/weights/blip3d_<tower>_bf16.safetensors.
 
 Run: tools/.venv/Scripts/python tools/fetch_tower.py ss
 """
@@ -24,7 +25,8 @@ import upstream
 
 REPO = "weikaih/BLIP-3D"
 REVISION = "c91f200ef4623486a25b8c7d0863e6f6802bb234"
-FILES = {"ss": "ss_ema/model.safetensors", "shape": "shape_ema/model.safetensors", "tex": "tex_ema/model.safetensors"}
+# The towers of the 1024 cascade end in _1024.
+FILES = {t: f"{t}_ema/model.safetensors" for t in ("ss", "shape", "tex", "shape_1024", "tex_1024")}
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEIGHTS = os.path.join(ROOT, ".cache", "weights")
 CHUNK = 64 << 20  # Neighbouring tensors are read in one request up to this size.
@@ -57,7 +59,9 @@ def header(url):
 def wanted(names, tower):
     """Source names to Blip3DTower names, for the tensors inference needs."""
     ckpt = upstream.blip3d("train.ckpt")
-    mapped = ckpt.from_v12({n: n for n in names}, tower)
+    mapped = {n: n for n in names}
+    if ckpt.is_v12(mapped):
+        mapped = ckpt.from_v12(mapped, tower)
     return {source: target for target, source in mapped.items()
             if not target.startswith("road.") and not target.endswith("rope_phases")}
 
@@ -69,10 +73,10 @@ def main():
     url = hf_hub_url(REPO, FILES[args.tower], revision=REVISION)
     data_start, entries = header(url)
     entries.pop("__metadata__", None)
-    names = wanted(entries, args.tower)
+    names = wanted(entries, args.tower.removesuffix("_1024"))
     for source in names:
-        if entries[source]["dtype"] != "BF16":
-            sys.exit(f"{source}: expected BF16, found {entries[source]['dtype']}")
+        if entries[source]["dtype"] not in ("BF16", "F32"):
+            sys.exit(f"{source}: expected BF16 or F32, found {entries[source]['dtype']}")
 
     # Requests over runs of neighbouring tensors.
     order = sorted(names, key=lambda n: entries[n]["data_offsets"][0])
@@ -95,7 +99,7 @@ def main():
     for target in targets:
         e = entries[source_of[target]]
         length = e["data_offsets"][1] - e["data_offsets"][0]
-        out_header[target] = {"dtype": "BF16", "shape": e["shape"], "data_offsets": [offset, offset + length]}
+        out_header[target] = {"dtype": e["dtype"], "shape": e["shape"], "data_offsets": [offset, offset + length]}
         offset += length
     blob = json.dumps(out_header, separators=(",", ":")).encode()
     blob += b" " * ((-len(blob)) % 8)

@@ -9,9 +9,9 @@ using Unity.InferenceEngine;
 namespace Doji.AI.Blip3D {
 
     /// <summary>
-    /// TRELLIS.2's shape decoder: the shape latent on the voxels of a coarse grid (32³) to the dual vertices, edge
-    /// flags and split weights of the voxels of a fine grid (512³), which <see cref="FlexibleDualGrid"/> turns into a
-    /// mesh.
+    /// TRELLIS.2's shape decoder: the shape latent on the voxels of a coarse grid (32³, or 64³) to the dual vertices,
+    /// edge flags and split weights of the voxels of a grid 16 times as fine (512³, or 1024³), which
+    /// <see cref="FlexibleDualGrid"/> turns into a mesh.
     /// </summary>
     /// <remarks>
     /// One graph per resolution level (see <see cref="SparseDecoderGguf"/>). Between two levels the CPU reads the
@@ -21,11 +21,16 @@ namespace Doji.AI.Blip3D {
     /// </remarks>
     public sealed class ShapeDecoder : IDisposable {
 
-        /// <summary>The side of the grid of the output voxels.</summary>
+        /// <summary>The side of the grid of the output voxels for a latent on a grid of
+        /// <see cref="LatentResolution"/>.</summary>
         public int Resolution => _decoder.Config.Resolution;
 
-        /// <summary>The side of the grid of the latent's voxels.</summary>
+        /// <summary>The side of the grid of the latent's voxels that the decoder is made for. It also decodes a latent on
+        /// another grid, such as the 64³ one of the 1024³ cascade, to an output grid that grows with it, up to
+        /// 1024³.</summary>
         public int LatentResolution => _decoder.Config.LevelResolution(0);
+
+        internal SparseDecoder Levels => _decoder;
 
         /// <summary>The range of the dual vertices around their voxel.</summary>
         public float VoxelMargin => _decoder.Config.VoxelMargin;
@@ -70,21 +75,43 @@ namespace Doji.AI.Blip3D {
         /// </summary>
         /// <param name="latent">The normalized shape latent of the flow, (N, latent channels) or (1, N, latent
         /// channels), with one row per voxel of <paramref name="voxels"/>.</param>
-        /// <param name="voxels">The voxels of the latent, on a grid of <see cref="LatentResolution"/>.</param>
+        /// <param name="voxels">The voxels of the latent.</param>
         public async Task<ShapeVoxels> DecodeAsync(Tensor<float> latent, VoxelGrid voxels, bool sync = false) {
             var config = _decoder.Config;
-            var coords = Coords(voxels, LatentResolution, latent, config.LatentChannels);
+            var coords = Coords(voxels, config, latent);
             var subdivisions = new Subdivisions();
             var (outCoords, features) = await _decoder.DecodeAsync(latent, coords, null, subdivisions, sync);
-            return new ShapeVoxels(Resolution, VoxelMargin, outCoords, features, config.OutChannels, subdivisions);
+            return new ShapeVoxels(OutputResolution(voxels, config), VoxelMargin, outCoords, features, config.OutChannels, subdivisions);
         }
 
-        /// <summary>The (x, y, z) of each voxel of <paramref name="voxels"/>, after checks of the latent.</summary>
-        internal static int[] Coords(VoxelGrid voxels, int resolution, Tensor<float> latent, int channels) {
-            if (voxels.Resolution != resolution) {
-                throw new ArgumentException($"The decoder decodes voxels of a {resolution}³ grid, not of a {voxels.Resolution}³ grid.");
+        /// <summary>
+        /// The voxels of the second shape stage of the 1024³ cascade, from the shape latent of the first one: those of a
+        /// grid twice as fine as that of <paramref name="voxels"/> that the decoded surface passes through. blip3d's
+        /// <c>upsample_shape_coords</c>.
+        /// </summary>
+        /// <param name="latent">The normalized shape latent of the first stage, as in <see cref="DecodeAsync"/>.</param>
+        /// <param name="voxels">The voxels of the latent.</param>
+        public async Task<VoxelGrid> UpsampleAsync(Tensor<float> latent, VoxelGrid voxels, bool sync = false) {
+            var config = _decoder.Config;
+            var coords = await _decoder.UpsampleAsync(latent, Coords(voxels, config, latent), sync);
+            int fine = 2 * voxels.Resolution, cell = OutputResolution(voxels, config) / fine;
+            var occupied = new bool[fine * fine * fine];
+            for (int n = 0; n < coords.Length; n += 3) {
+                occupied[(coords[n] / cell * fine + coords[n + 1] / cell) * fine + coords[n + 2] / cell] = true;
             }
-            int count = voxels.Count;
+            return new VoxelGrid(fine, occupied);
+        }
+
+        /// <summary>The side of the grid that a decoder makes from the latent of <paramref name="voxels"/>.</summary>
+        internal static int OutputResolution(VoxelGrid voxels, SparseDecoderGguf.Config config) => voxels.Resolution << (config.Levels - 1);
+
+        /// <summary>The (x, y, z) of each voxel of <paramref name="voxels"/>, after checks of the latent.</summary>
+        internal static int[] Coords(VoxelGrid voxels, SparseDecoderGguf.Config config, Tensor<float> latent) {
+            if (OutputResolution(voxels, config) > SparseDecoderGguf.MaxResolution) {
+                throw new ArgumentException($"The decoder decodes voxels of a grid of at most " +
+                    $"{SparseDecoderGguf.MaxResolution >> (config.Levels - 1)}³, not of a {voxels.Resolution}³ grid.");
+            }
+            int count = voxels.Count, channels = config.LatentChannels;
             if (latent.shape.length != count * channels) {
                 throw new ArgumentException($"The latent {latent.shape} does not hold {channels} channels for {count} voxels.");
             }

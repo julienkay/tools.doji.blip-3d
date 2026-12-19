@@ -34,6 +34,12 @@ namespace Doji.AI.Blip3D {
                 throw new System.ArgumentException(Config.Kind == TowerKind.Texture
                     ? "The texture flow needs the shape latent." : $"The {Config.Kind} flow takes no shape latent.", nameof(shape));
             }
+            SetInputs(x, coords, timestep, cond, shape);
+            await RunAsync(sync);
+            return Worker.PeekOutput("velocity") as Tensor<float>;
+        }
+
+        private void SetInputs(Tensor<float> x, Tensor<float> coords, Tensor<float> timestep, Tensor<float> cond, Tensor<float> shape) {
             SetInput("x", x);
             if (shape != null) {
                 SetInput("shape", shape);
@@ -41,12 +47,18 @@ namespace Doji.AI.Blip3D {
             SetInput("coords", coords);
             SetInput("t", timestep);
             SetInput("cond", cond);
-            await RunAsync(sync);
-            return Worker.PeekOutput("velocity") as Tensor<float>;
         }
 
         /// <summary>Times each layer type of one run on the inputs of the last <see cref="ExecuteAsync"/> (see
         /// <see cref="ModelRunner.ProfileLayers"/>).</summary>
         internal System.Collections.Generic.List<(string Layer, double Milliseconds, int Count)> Profile() => ProfileLayers();
+
+        /// <summary><see cref="Profile()"/> on these inputs. Each layer is its own submission, so a size that was never run
+        /// before is safe to try.</summary>
+        internal System.Collections.Generic.List<(string Layer, double Milliseconds, int Count)> Profile(Tensor<float> x, Tensor<float> coords,
+            Tensor<float> timestep, Tensor<float> cond, Tensor<float> shape = null) {
+            SetInputs(x, coords, timestep, cond, shape);
+            return ProfileLayers();
+        }
     }
 }

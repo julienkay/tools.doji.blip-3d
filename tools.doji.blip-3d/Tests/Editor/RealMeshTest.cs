@@ -19,27 +19,30 @@ namespace Doji.AI.Blip3D.Tests {
         internal static string Stem(string name) => Path.Combine(CacheFiles.Root, "real", "shape_" + name.Replace(' ', '_'));
 
         [UnityTest]
-        public IEnumerator CachedVoxels_GiveTheMeshAndGlb([Values(Caption, RealImageTest.Picture)] string name) {
+        public IEnumerator CachedVoxels_GiveTheMeshAndGlb([Values(Caption, RealImageTest.Picture, RealCascadeTest.Name)] string name) {
             string path = Stem(name) + ".voxels";
             if (!File.Exists(path)) {
                 Assert.Ignore($"No cached voxels at {path}: run RealShapeTest or RealImageTest first.");
             }
             var (shape, texture) = VoxelCache.Load(path);
-            return Write(name, shape, texture);
+            return Write(name, shape, texture, fullDetail: name != RealCascadeTest.Name);
         }
 
         /// <summary>
         /// Writes the full-detail mesh as OBJ and PNG preview, and the textured mesh as GLB and PNG preview, to
         /// .cache/real. Logs the time of each step.
         /// </summary>
-        internal static IEnumerator Write(string name, ShapeVoxels shape, TextureVoxels texture) {
+        /// <param name="fullDetail">Whether to write the full-detail mesh, which takes gigabytes at 1024³.</param>
+        internal static IEnumerator Write(string name, ShapeVoxels shape, TextureVoxels texture, bool fullDetail = true) {
             string stem = Stem(name);
             var watch = Stopwatch.StartNew();
-            var mesh = FlexibleDualGrid.ToMesh(shape, texture);
-            Debug.Log($"Mesh of {mesh.vertexCount} vertices, {mesh.triangles.Length / 3} triangles in {watch.ElapsedMilliseconds} ms");
-            ObjFile.Write(stem + "_textured_mesh.obj", mesh);
-            MeshPreview.Render(mesh, stem + "_textured_mesh.png");
-            UnityEngine.Object.DestroyImmediate(mesh);
+            if (fullDetail) {
+                var mesh = FlexibleDualGrid.ToMesh(shape, texture);
+                Debug.Log($"Mesh of {mesh.vertexCount} vertices, {mesh.triangles.Length / 3} triangles in {watch.ElapsedMilliseconds} ms");
+                ObjFile.Write(stem + "_textured_mesh.obj", mesh);
+                MeshPreview.Render(mesh, stem + "_textured_mesh.png");
+                UnityEngine.Object.DestroyImmediate(mesh);
+            }
 
             TexturedMesh textured;
             using (var steps = new TexturedMesh.Steps()) {

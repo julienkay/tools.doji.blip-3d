@@ -49,13 +49,35 @@ namespace Doji.AI.Blip3D {
         public Task<ConditionRecord> EncodeImageAsync(ConditionImage image, bool sync = false) => EncodeImagesAsync(new[] { image }, sync);
 
         /// <summary>
+        /// The two records of one picture for the 1024³ cascade: the second one, for the towers on the 64³ grid, has the
+        /// DINOv3 tokens of the picture at 1024 x 1024 pixels instead of 512 x 512. The caller disposes the
+        /// <see cref="ConditionRecord.Dino"/> of both and the <see cref="ConditionRecord.Qwen"/> that they share.
+        /// </summary>
+        /// <remarks>For a caption or several views blip3d uses one record for all towers.</remarks>
+        public async Task<(ConditionRecord record, ConditionRecord fine)> EncodeImageForCascadeAsync(ConditionImage image, bool sync = false) {
+            ThrowWithoutImageEncoders();
+            var (dino, views) = await _dino.EncodeAsync(new[] { image }, 1024, sync);
+            try {
+                var record = await EncodeImageAsync(image, sync);
+                return (record, record.WithDino(dino, views));
+            } catch {
+                dino.Dispose();
+                throw;
+            }
+        }
+
+        private void ThrowWithoutImageEncoders() {
+            if (_vision == null || _dino == null) {
+                throw new InvalidOperationException("Images need the vision tower of Qwen3-VL and DINOv3. Pass both to the constructor.");
+            }
+        }
+
+        /// <summary>
         /// The record of one to <see cref="MaxViews"/> pictures of the same object, from any directions and in any order.
         /// The caller disposes <see cref="ConditionRecord.Qwen"/> and <see cref="ConditionRecord.Dino"/>.
         /// </summary>
         public async Task<ConditionRecord> EncodeImagesAsync(IReadOnlyList<ConditionImage> images, bool sync = false) {
-            if (_vision == null || _dino == null) {
-                throw new InvalidOperationException("Images need the vision tower of Qwen3-VL and DINOv3. Pass both to the constructor.");
-            }
+            ThrowWithoutImageEncoders();
             if (images == null || images.Count < 1 || images.Count > MaxViews) {
                 throw new ArgumentException($"BLIP-3D takes 1 to {MaxViews} images, not {images?.Count ?? 0}.", nameof(images));
             }

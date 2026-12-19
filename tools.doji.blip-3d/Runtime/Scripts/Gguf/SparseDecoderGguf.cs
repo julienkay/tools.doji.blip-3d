@@ -32,6 +32,9 @@ namespace Doji.AI.Blip3D {
         public const string ShapeArchitecture = "trellis2_shape_dec";
         public const string TextureArchitecture = "trellis2_tex_dec";
 
+        /// <summary>The largest side of a grid whose neighbors <see cref="SparseConv"/> finds.</summary>
+        public const int MaxResolution = 1024;
+
         /// <summary>The epsilon of the norms of the blocks (<c>LayerNorm32</c> with eps 1e-6).</summary>
         private const float BlockEps = 1e-6f;
 
@@ -115,7 +118,8 @@ namespace Doji.AI.Blip3D {
             var graph = new FunctionalGraph();
             var w = new GgufWeights(file, graph);
             int c = config.Channels[level];
-            int resolution = config.LevelResolution(level);
+            // The side of the grid only bounds the coordinates, so one graph serves every grid up to this one.
+            const int resolution = MaxResolution;
             FunctionalTensor h, coords;
             if (level == 0) {
                 var latent = graph.AddInput<float>(new DynamicTensorShape(-1, config.LatentChannels), "latent");

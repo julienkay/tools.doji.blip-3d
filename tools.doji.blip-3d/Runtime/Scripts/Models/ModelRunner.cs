@@ -100,12 +100,12 @@ namespace Doji.AI.Blip3D {
             }
         }
 
-        private const int MaxPartsInFlight = 2, MinLayersPerPart = 4, MaxLayersPerPart = 64;
+        private const int MaxPartsInFlight = 2, MinLayersPerPart = 1, MaxLayersPerPart = 64;
 
         /// <summary>The time of a part above which the next parts get fewer layers, and below which they get more.</summary>
         private const double LongPart = 250, ShortPart = 80;
 
-        private int _layersPerPart = 16;
+        private int _layersPerPart = 4;
         private readonly Queue<AsyncGPUReadbackRequest> _parts = new();
         private UnityEngine.ComputeBuffer _fence;
         private readonly System.Diagnostics.Stopwatch _partWatch = new();
@@ -171,6 +171,11 @@ namespace Doji.AI.Blip3D {
             }
             return totals.Select(kv => (kv.Key, kv.Value.Item1, kv.Value.Item2)).OrderByDescending(e => e.Item2).ToList();
         }
+
+        /// <summary>
+        /// Frees the GPU buffers of the last run and keeps the weights on the GPU. Only when the GPU has finished the run.
+        /// </summary>
+        protected internal void ReleaseActivations() => _worker?.TryReleaseActivations();
 
         /// <summary>
         /// Frees the GPU memory of the model. The next run uploads the weights from the file again.

@@ -32,7 +32,13 @@ Clones of the two repositories are in `.cache/src` (ignored by git).
 
 Sampler: rectified flow Euler, `t' = r t / (1 + (r - 1) t)`, CFG inside an interval with rescale (`blip3d/infer/schedule.py`). Presets in `blip3d/infer/presets.py`: 24 steps per stage for image and text input.
 
-The 1024³ cascade adds `shape_1024_ema` and `tex_1024_ema` (1.3B each) and the shape decoder's upsample path. It comes after the 512³ cascade.
+The 1024³ cascade continues after the shape flow of the 512³ cascade:
+
+1. `ShapeDecoder.UpsampleAsync` runs the shape decoder without its last level and gives the voxels of the surface at 64³.
+2. The shape flow of `shape_1024_ema` samples a new latent on these voxels, and the texture flow of `tex_1024_ema` a texture latent (1.3B parameters each).
+3. The same decoders turn the latents into voxels at 1024³.
+
+For a single picture, both flows take DINOv3 features of the picture at 1024 pixels (`ConditionEncoder.EncodeImageForCascadeAsync`). Text and several pictures use one conditioning for all stages.
 
 ## What the checkpoints hold
 
@@ -47,7 +53,7 @@ So the converter reads only the needed tensors through range requests. The full 
 ## Weights: GGUF, as small as possible
 
 - One GGUF file per network, made by `tooling/` scripts from range reads of the upstream safetensors.
-- DiT linear weights (k = 1536, 1024 or 8192, all multiples of 256): try Q4_K first, then Q3_K and Q2_K. Choose the smallest type whose output passes the quality check below. The shape tower uses Q8_0: Q4_K takes the same time per step and moves the latent too far (see "Speed and VRAM"). The sparse structure and texture towers use Q4_K. Keep F16 for norms, modulation biases, the input and output layers and the timestep MLP.
+- DiT linear weights (k = 1536, 1024 or 8192, all multiples of 256): try Q4_K first, then Q3_K and Q2_K. Choose the smallest type whose output passes the quality check below. The shape towers use Q8_0: Q4_K takes the same time per step and moves the latent too far (see "Speed and VRAM"). The sparse structure and texture towers use Q4_K. Keep F16 for norms, modulation biases, the input and output layers and the timestep MLP.
 - Qwen3-VL-2B: use an existing GGUF (Q4_K_M or smaller) if its tensors match; only the hidden states are needed, so drop the LM head.
 - DINOv3 and the decoders: Q8_0 for the linear and conv weights first. A 3³ sparse conv is a matmul with k = 27 x C_in, so BlockQuant applies.
 - Published to a Doji Hugging Face repository and listed in `model-hub-manifest.json`. The package reads each file with `Hub.GetFilePathAsync` and builds the graph with `ExternalWeights`. Model Hub downloads the files the first time and later updates.
@@ -58,9 +64,11 @@ Quality check for a quant type: same seed, same conditioning; compare the flow v
 
 - Load one stage at a time: encoders, then SS, then shape, then texture, then decoders. Release each worker before the next. Peak VRAM is then one flow (about 0.75 GB for a tower in Q4_K, 1.4 GB for the shape tower in Q8_0) plus activations.
 - Self attention (4096 or N tokens) and cross attention (about 1000 to 5000 conditioning tokens) compute their scores from int8 queries and keys: `ModelOptimizations.IntegerAttention` of sentis-utils, for heads of 128 channels. The cross attention K and V of the conditioning are computed in each step. Keeping them for a stage would take about 1.4 GB of VRAM and save little time.
-- CFG: run the conditional and unconditional passes as a batch of 2 only inside the guidance interval; outside, one pass.
+- CFG: run the conditional and unconditional passes as a batch of 2 only inside the guidance interval; outside, one pass. Above 8192 voxels (`Tower.MaxPairVoxels`) the two passes run one after the other, which takes half the memory for the activations.
 - TRELLIS.2 uses LayerNorm without affine plus shared adaLN modulation: `Fused.GatedAddLayerNorm` of sentis-utils adds each sublayer to the residual stream and runs the next modulated norm in one layer. `Attention.ProjectedHeads` makes the queries, keys and values from `to_qkv` in one layer each: bias, split, QK norm, RoPE and transpose.
 - `ModelRunner` sends a run to the GPU in parts and lets at most two parts wait there. A long queue of steps once ended in a GPU reset (887a0006) during the shape stage. Since the limit, the same stage has run without one. The cause of the reset is not proven.
+- Windows resets the GPU when one submission runs for about 2 seconds. At 64³ a single layer can take that long, so sentis-utils splits integer attention and sparse convolutions over several submissions, and a part of `ModelRunner` can be a single layer. The shape decoder stopped with a reset (887a0006) at 1024³ before the sparse convolutions were split.
+- `SparseDecoder` runs all voxels at once until a level would have a tensor above 1.5 GiB. From there it runs the remaining levels on one `VoxelTile` after the other. A tile holds a margin as wide as the remaining convolutions reach, and the margin shrinks from level to level. The output is the same as that of the whole run, bit for bit (`TinyShapeDecoderTest.Tiles_GiveTheOutputOfTheWhole`). Each level gives its buffers back after a tile, because the next tile has another size.
 - Sparse conv: `SparseConv` of sentis-utils, an implicit GEMM that reads the neighbours through a map built once per resolution level on the GPU. The shape decoder reaches hundreds of thousands of voxels at 512³ (357336 for the test chair) without a dispatch warning.
 
 Time of the shape flow with 6157 voxels and 1948 conditioning tokens, random inputs, Q4_K (2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1):
@@ -93,6 +101,18 @@ The same comparison for the texture stage, on the shape of the typewriter pictur
 | Q8_0 | int8 scores | other | 95 % | 0.095 | 0.191 | 0.088 |
 
 Q4_K gives nearly the same texture as Q8_0 here: the colors and parts match, and the wear marks differ. Other noise changes far more. The texture tower therefore stays in Q4_K.
+
+The 1024³ stages on the typewriter picture (`RealCascadeTest.Picture_GivesA1024Mesh`), with 29780 voxels at 64³ and 5027 conditioning tokens. One run per stage, 2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1. VRAM is the peak of `nvidia-smi` above idle, one value for both flows and one for both decoders:
+
+| Stage | Time | VRAM |
+|---|---|---|
+| Shape flow, Q8_0, 24 steps | 17.6 min | 5.5 GB |
+| Texture flow, Q4_K, 24 steps | 14.4 min | |
+| Shape decoder, float16, 9925448 voxels | 69 s | 6.0 GB |
+| Texture decoder, float16 | 61 s | |
+| Mesh, remesh, simplify, unwrap, bake (CPU) | 121 s | |
+
+A guided step of the shape flow takes about 51 s. Integer attention takes about 81 % of the GPU time of a pass, and its time grows with the square of the voxels. The upsampling from 6151 voxels at 32³ took 14 s with the upload of the weights.
 
 ## Order of work
 
@@ -149,6 +169,8 @@ Q4_K gives nearly the same texture as Q8_0 here: the colors and parts match, and
    `PostProcessTest` checks them against tools/make_postprocess_reference.py, a NumPy version of the CUDA kernels, and against OpenCV. The result does not match a GLB of upstream bit by bit: the CUDA kernels add floats in a varying order, so upstream's own runs differ too. The textures are PNG, not WebP.
 
    `GlbExport.SaveAsync(path, mesh)` still writes the full-detail mesh of `FlexibleDualGrid.ToMesh` with vertex colors (`COLOR_0`) and the mean metallic and roughness. Its materials are double-sided, because that mesh has holes. `ToMesh` and `TexturedMesh` give Unity's axes, (x, y, z) of TRELLIS as (-x, z, -y) (`Axes`), which glTFast writes as TRELLIS.2's GLB axes (x, z, -y); `VoxelGrid.ToMesh` uses the same map. The map is a mirror, so each of them reverses the corners of the triangles for Unity's front side. The quads of the flexible dual grid have no consistent winding, so `FlexibleDualGrid.Orient` turns the faces of each connected part to one winding facing out, as trimesh's `fix_normals`. The remeshed shell has one winding by construction.
+
+   The 1024³ cascade is done. The towers come from tools/fetch_tower.py and tools/convert_tower.py (`shape_1024` in Q8_0, 1.4 GB; `tex_1024` in Q4_K, 774 MB). `TinyShapeDecoderTest` checks the upsampled voxels and the tiles, the first against the upstream code. The 1024³ towers have the graph of the 512³ ones, so no tiny model of their own checks them. The only real picture that went through is the typewriter, and its GLB was inspected by eye. Samples and user docs are open.
 
 ## Licenses
 

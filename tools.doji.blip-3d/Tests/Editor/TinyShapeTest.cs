@@ -105,8 +105,10 @@ namespace Doji.AI.Blip3D.Tests {
         /// then the conditional velocity alone.
         /// </summary>
         [Test]
-        public void Sampler_MatchesBlip3D() {
+        public void Sampler_MatchesBlip3D([Values] bool onePassAtATime) {
             var owned = new List<Tensor>();
+            int maxPairVoxels = Tower.MaxPairVoxels;
+            Tower.MaxPairVoxels = onePassAtATime ? 0 : maxPairVoxels;
             try {
                 using var tower = Open();
                 var grid = Voxels();
@@ -121,6 +123,7 @@ namespace Doji.AI.Blip3D.Tests {
                     TestUtils.AssertClose(TestUtils.LoadFromFile($"tiny_shape_step_{i}"), steps[i], 1e-3f, $"latent after step {i}");
                 }
             } finally {
+                Tower.MaxPairVoxels = maxPairVoxels;
                 owned.ForEach(t => t.Dispose());
             }
         }

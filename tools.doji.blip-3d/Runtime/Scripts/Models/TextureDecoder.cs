@@ -9,8 +9,9 @@ using Unity.InferenceEngine;
 namespace Doji.AI.Blip3D {
 
     /// <summary>
-    /// TRELLIS.2's texture decoder: the texture latent on the voxels of a coarse grid (32³) to the PBR attributes of
-    /// the voxels of the fine grid of the <see cref="ShapeDecoder"/> (512³): base color, metallic, roughness and alpha.
+    /// TRELLIS.2's texture decoder: the texture latent on the voxels of a coarse grid (32³, or 64³) to the PBR attributes
+    /// of the voxels of the fine grid of the <see cref="ShapeDecoder"/> (512³, or 1024³): base color, metallic, roughness
+    /// and alpha.
     /// </summary>
     /// <remarks>
     /// The decoder has the levels of the shape decoder (see <see cref="SparseDecoderGguf"/>), but does not predict which
@@ -19,11 +20,13 @@ namespace Doji.AI.Blip3D {
     /// </remarks>
     public sealed class TextureDecoder : IDisposable {
 
-        /// <summary>The side of the grid of the output voxels.</summary>
+        /// <inheritdoc cref="ShapeDecoder.Resolution"/>
         public int Resolution => _decoder.Config.Resolution;
 
-        /// <summary>The side of the grid of the latent's voxels.</summary>
+        /// <inheritdoc cref="ShapeDecoder.LatentResolution"/>
         public int LatentResolution => _decoder.Config.LevelResolution(0);
+
+        internal SparseDecoder Levels => _decoder;
 
         public BackendType Backend { get; }
 
@@ -66,19 +69,20 @@ namespace Doji.AI.Blip3D {
         /// </summary>
         /// <param name="latent">The normalized texture latent of the flow, (N, latent channels) or (1, N, latent
         /// channels), with one row per voxel of <paramref name="voxels"/>.</param>
-        /// <param name="voxels">The voxels of the latent, on a grid of <see cref="LatentResolution"/>.</param>
+        /// <param name="voxels">The voxels of the latent.</param>
         /// <param name="shape">The output of the <see cref="ShapeDecoder"/> for the same voxels.</param>
         public async Task<TextureVoxels> DecodeAsync(Tensor<float> latent, VoxelGrid voxels, ShapeVoxels shape, bool sync = false) {
             if (shape.Subdivisions == null) {
                 throw new ArgumentException("The shape voxels hold no subdivisions: decode them with a ShapeDecoder.", nameof(shape));
             }
-            if (shape.Resolution != Resolution) {
-                throw new ArgumentException($"The shape voxels are on a {shape.Resolution}³ grid, the decoder's on a {Resolution}³ grid.", nameof(shape));
-            }
             var config = _decoder.Config;
-            var coords = ShapeDecoder.Coords(voxels, LatentResolution, latent, config.LatentChannels);
+            var coords = ShapeDecoder.Coords(voxels, config, latent);
+            int resolution = ShapeDecoder.OutputResolution(voxels, config);
+            if (shape.Resolution != resolution) {
+                throw new ArgumentException($"The shape voxels are on a {shape.Resolution}³ grid, those of the latent on a {resolution}³ grid.", nameof(shape));
+            }
             var (outCoords, features) = await _decoder.DecodeAsync(latent, coords, shape.Subdivisions, null, sync);
-            return new TextureVoxels(Resolution, outCoords, features, config.OutChannels);
+            return new TextureVoxels(resolution, outCoords, features, config.OutChannels);
         }
 
         /// <summary>Frees the GPU memory of the decoder. The next decode uploads the weights again.</summary>

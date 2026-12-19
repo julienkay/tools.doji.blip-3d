@@ -22,6 +22,10 @@ namespace Doji.AI.Blip3D {
         /// that compare with float32 scores.</summary>
         internal static bool IntegerAttention { get; set; } = true;
 
+        /// <summary>The largest number of voxels whose conditional and unconditional passes run as one batch. Above it they
+        /// run one after the other, which takes the same time and half the memory.</summary>
+        internal static int MaxPairVoxels { get; set; } = 8192;
+
         public TowerConfig Config { get; }
         public Conditioning Conditioning { get; }
 
@@ -158,15 +162,27 @@ namespace Doji.AI.Blip3D {
             Action<int, Tensor<float>> callback, bool sync) {
             var (pair, conditional) = await Conditioning.ExecuteAsync(record, sync);
             var x = noise;
+            Tensor<float> unconditional = null;
             try {
+                if (noise.shape.rank == 3 && noise.shape[1] > MaxPairVoxels) {
+                    float[] both = await DownloadAsync(pair, sync);
+                    unconditional = new Tensor<float>(conditional.shape, both.AsSpan(both.Length / 2).ToArray());
+                    pair.Dispose();
+                }
                 double[] times = p.Times();
                 using var timestep = new Tensor<float>(new TensorShape(1));
                 for (int i = 0; i < p.Steps; i++) {
                     double t = times[i], tPrev = times[i + 1];
                     bool guided = p.Guided(t);
                     timestep.Upload(new[] { (float)(1000 * t) });
-                    var v = await velocity(x, timestep, guided ? pair : conditional);
-                    var next = _sampler.Step(x, v, t, tPrev, p, std);
+                    Tensor<float> next;
+                    if (guided && unconditional != null) {
+                        using var v = await PairAsync(await DownloadAsync(await velocity(x, timestep, conditional), sync),
+                            await velocity(x, timestep, unconditional), sync);
+                        next = _sampler.Step(x, v, t, tPrev, p, std);
+                    } else {
+                        next = _sampler.Step(x, await velocity(x, timestep, guided ? pair : conditional), t, tPrev, p, std);
+                    }
                     if (x != noise) {
                         x.Dispose();
                     }
@@ -182,7 +198,23 @@ namespace Doji.AI.Blip3D {
             } finally {
                 pair.Dispose();
                 conditional.Dispose();
+                unconditional?.Dispose();
             }
+        }
+
+        private static async Task<float[]> DownloadAsync(Tensor<float> tensor, bool sync) {
+            using var readback = sync ? tensor.ReadbackAndClone() : await tensor.ReadbackAndCloneAsync();
+            return readback.DownloadToArray();
+        }
+
+        /// <summary>The conditional and the unconditional velocity as the batch of two that one pass gives.</summary>
+        private static async Task<Tensor<float>> PairAsync(float[] conditional, Tensor<float> unconditional, bool sync) {
+            var values = new float[2 * conditional.Length];
+            conditional.CopyTo(values, 0);
+            (await DownloadAsync(unconditional, sync)).CopyTo(values, conditional.Length);
+            var shape = unconditional.shape;
+            shape[0] = 2;
+            return new Tensor<float>(shape, values);
         }
 
         /// <summary>Frees the GPU memory of the tower. The next run uploads the weights again.</summary>

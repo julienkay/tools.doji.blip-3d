@@ -24,7 +24,7 @@ namespace Doji.AI.Blip3D.Tests {
         private static string InputsPath => Path.Combine(CacheFiles.Root, "real", RealImageTest.Picture + ".flow");
 
         /// <summary>The conditioning pair (2, tokens, channels), the voxels (N, 3) and the latent (1, N, 32).</summary>
-        private sealed class Inputs {
+        internal sealed class Inputs {
             public int Tokens, Voxels;
             public float[] Cond, Coords, Latent;
 
@@ -47,7 +47,7 @@ namespace Doji.AI.Blip3D.Tests {
             }
         }
 
-        private static Inputs GetInputs() {
+        internal static Inputs GetInputs() {
             if (File.Exists(InputsPath)) {
                 return Inputs.Load(InputsPath);
             }
@@ -107,7 +107,7 @@ namespace Doji.AI.Blip3D.Tests {
             }
         }
 
-        private static VoxelGrid Grid(Inputs inputs) {
+        internal static VoxelGrid Grid(Inputs inputs) {
             const int resolution = 32;
             var occupied = new bool[resolution * resolution * resolution];
             for (int i = 0; i < inputs.Voxels; i++) {
