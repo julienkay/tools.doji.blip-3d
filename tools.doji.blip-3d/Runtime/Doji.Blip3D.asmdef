@@ -12,7 +12,8 @@
         "Unity.Mathematics",
         "Unity.Burst",
         "Unity.Collections",
-        "Doji.XAtlas"
+        "Doji.XAtlas",
+        "Doji.SentisUtils.Gguf"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
