@@ -18,8 +18,14 @@ namespace Doji.AI.Blip3D.Editor {
         public List<string> Images = new();
         public GenerationQuality Quality;
         public int Seed = 1;
+        public int MaxTriangles = GenerationSettings.DefaultMaxTriangles;
+        public int TextureSize = GenerationSettings.DefaultTextureSize;
 
         public bool IsComplete => UseImages ? Images.Count > 0 : !string.IsNullOrWhiteSpace(Prompt);
+
+        public GenerationSettings Settings => new() {
+            Quality = Quality, Seed = Seed, MaxTriangles = MaxTriangles, TextureSize = TextureSize
+        };
 
         public GenerationInput Clone() {
             var clone = (GenerationInput)MemberwiseClone();

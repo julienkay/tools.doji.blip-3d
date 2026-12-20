@@ -20,8 +20,14 @@ namespace Doji.AI.Blip3D.Editor {
         // Below this width the options move under the view.
         private const float NarrowWidth = 600;
 
+        // The unwrap blocks the Editor, and its time grows faster than the number of triangles: above this limit for much
+        // longer than ten seconds.
+        private const int MinTriangles = 1_000, MaxTriangles = 300_000;
+        private static readonly int[] s_textureSizes = { 1024, 2048, 4096 };
+
         [SerializeField] private GenerationInput _input = new();
         [SerializeField] private bool _randomSeed = true;
+        [SerializeField] private bool _showAdvanced;
         [SerializeField] private string _selected;
 
         // Whether the view shows the running generation instead of the selected result.
@@ -32,10 +38,10 @@ namespace Doji.AI.Blip3D.Editor {
         private VisualElement _root, _options, _run, _runFill, _actions, _strip, _problem, _empty;
         private TextField _prompt;
         private ImageSlots _images;
-        private IntegerField _seed;
+        private IntegerField _seed, _triangles;
         private Button _dice, _generate, _cancel;
         private Label _runStage, _runTime, _problemText;
-        private Action<int> _selectSource, _selectQuality;
+        private Action<int> _selectSource, _selectQuality, _selectTextureSize;
         private ObjectView _view;
 
         private static GenerationSession Session => GenerationSession.Current;
@@ -133,7 +139,7 @@ namespace Doji.AI.Blip3D.Editor {
             _options.Add(source);
 
             _prompt = new TextField { multiline = true, verticalScrollerVisibility = ScrollerVisibility.Auto };
-            _prompt.textEdition.placeholder = "A weathered brass telescope";
+            _prompt.textEdition.placeholder = "Describe an object, such as a weathered brass telescope";
             _prompt.AddToClassList("blip-prompt");
             _prompt.RegisterValueChangedCallback(e => {
                 _input.Prompt = e.newValue;
@@ -166,10 +172,11 @@ namespace Doji.AI.Blip3D.Editor {
             });
             _dice = IconButton(GlyphShape.Dice, () => SetRandomSeed(!_randomSeed), "New seed for each object");
             var seed = new VisualElement();
-            seed.AddToClassList("blip-seed");
+            seed.AddToClassList("blip-number");
             seed.Add(_seed);
             seed.Add(_dice);
             _options.Add(Row("Seed", seed, "The same input and seed give the same object."));
+            _options.Add(BuildAdvanced());
 
             var footer = new VisualElement();
             footer.AddToClassList("blip-footer");
@@ -208,6 +215,31 @@ namespace Doji.AI.Blip3D.Editor {
             _run.Add(track);
             footer.Add(_run);
             return sidebar;
+        }
+
+        private VisualElement BuildAdvanced() {
+            var advanced = new Foldout { text = "Advanced", value = _showAdvanced };
+            advanced.AddToClassList("blip-advanced");
+            advanced.RegisterValueChangedCallback(e => {
+                if (e.target == advanced) {
+                    _showAdvanced = e.newValue;
+                }
+            });
+
+            _triangles = new IntegerField { isDelayed = true };
+            _triangles.RegisterValueChangedCallback(e => {
+                _input.MaxTriangles = Mathf.Clamp(e.newValue, MinTriangles, MaxTriangles);
+                _triangles.SetValueWithoutNotify(_input.MaxTriangles);
+            });
+            var triangles = new VisualElement();
+            triangles.AddToClassList("blip-number");
+            triangles.Add(_triangles);
+            advanced.Add(Row("Max triangles", triangles, "Fewer triangles make a lighter asset with less detail."));
+
+            advanced.Add(Row("Texture size", Segmented(s_textureSizes.Select(s => s.ToString()).ToArray(),
+                i => _input.TextureSize = s_textureSizes[i], out _selectTextureSize),
+                "The side of each texture in pixels. Twice the size takes four times the memory."));
+            return advanced;
         }
 
         private VisualElement BuildStage() {
@@ -309,6 +341,8 @@ namespace Doji.AI.Blip3D.Editor {
             }
             _selectQuality((int)_input.Quality);
             _seed.SetValueWithoutNotify(_input.Seed);
+            _triangles.SetValueWithoutNotify(_input.MaxTriangles);
+            _selectTextureSize(Array.IndexOf(s_textureSizes, _input.TextureSize));
             SetRandomSeed(_randomSeed);
             UpdateInput();
         }

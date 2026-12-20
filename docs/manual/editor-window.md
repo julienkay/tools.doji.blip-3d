@@ -15,12 +15,14 @@ The first time, AI Model Hub asks to download the models. The view shows the coa
 | --- | --- |
 | Detail | **High** doubles the resolution of the shape. It takes many times longer and needs a GPU with 8 GB or more. |
 | Seed | The same input and seed give the same object. While the dice is on, each object gets a new seed. |
+| Advanced > Max triangles | The largest number of triangles of the mesh, from 1,000 to 300,000. Fewer triangles make a lighter asset with less detail. |
+| Advanced > Texture size | The side of each texture in pixels. Twice the size takes four times the memory. |
 
 ## Use the result
 
 Drag in the view to turn the object, scroll to zoom, and double-click to reset the view. **Add to Scene** places the object at the center of the Scene view.
 
-The strip below the view keeps your earlier objects. Drag one into a scene or onto a field. Its context menu also has **Use Its Input**, which brings back the prompt or pictures with the same seed, and **Delete**.
+The strip below the view keeps your earlier objects. Drag one into a scene or onto a field. Its context menu also has **Use Its Input**, which brings back the prompt or pictures with the same options, and **Delete**.
 
 ## Folders
 

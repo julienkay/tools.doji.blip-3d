@@ -36,6 +36,48 @@ namespace Doji.AI.Blip3D.Tests {
             Assert.That(Blip3DWindow.TimeText(seconds), Is.EqualTo(expected));
         }
 
+        [UnityTest]
+        public IEnumerator Advanced_SetsTheSettings() {
+            var window = EditorWindow.CreateWindow<Blip3DWindow>();
+            try {
+                window.Show();
+                yield return null;
+                var input = new GenerationInput { MaxTriangles = 50_000, TextureSize = 4096 };
+                typeof(Blip3DWindow).GetField("_input", Any).SetValue(window, input);
+                typeof(Blip3DWindow).GetMethod("ApplyInput", Any).Invoke(window, null);
+                var field = window.rootVisualElement.Q(className: "blip-advanced").Q<IntegerField>();
+                Assert.That(field.value, Is.EqualTo(50_000));
+                foreach (var (typed, expected) in new[] { (20_000, 20_000), (5, 1_000), (int.MaxValue, 300_000) }) {
+                    field.value = typed;
+                    yield return null;
+                    Assert.That(field.value, Is.EqualTo(expected));
+                    Assert.That(input.Clone().Settings.MaxTriangles, Is.EqualTo(expected));
+                }
+                Assert.That(input.Settings.TextureSize, Is.EqualTo(4096));
+            } finally {
+                window.Close();
+            }
+        }
+
+        /// <summary>Objects that an earlier version saved have no triangle count and texture size.</summary>
+        [Test]
+        public void SavedInput_WithoutSettings_GetsTheDefaults() {
+            string path = Path.Combine(Application.temporaryCachePath, "library.asset");
+            var library = ScriptableObject.CreateInstance<OldLibrary>();
+            library.Inputs.Add(new GenerationInput { Seed = 7, MaxTriangles = 1, TextureSize = 1 });
+            UnityEditorInternal.InternalEditorUtility.SaveToSerializedFileAndForget(new Object[] { library }, path, true);
+            Object.DestroyImmediate(library);
+            var lines = File.ReadAllLines(path);
+            var old = lines.Where(l => !l.Contains("MaxTriangles:") && !l.Contains("TextureSize:")).ToArray();
+            Assert.That(old.Length, Is.EqualTo(lines.Length - 2));
+            File.WriteAllLines(path, old);
+            var loaded = (OldLibrary)UnityEditorInternal.InternalEditorUtility.LoadSerializedFileAndForget(path)[0];
+            File.Delete(path);
+            var settings = loaded.Inputs[0].Settings;
+            Object.DestroyImmediate(loaded);
+            Assert.That((settings.Seed, settings.MaxTriangles, settings.TextureSize), Is.EqualTo((7, 200_000, 2048)));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void Progress_NeverGoesBack(bool high) {
@@ -81,6 +123,9 @@ namespace Doji.AI.Blip3D.Tests {
             var window = EditorWindow.CreateWindow<Blip3DWindow>();
             try {
                 yield return Capture(window, "1_empty", new GenerationInput());
+                typeof(Blip3DWindow).GetField("_showAdvanced", Any).SetValue(window, true);
+                yield return Capture(window, "1_advanced", new GenerationInput());
+                typeof(Blip3DWindow).GetField("_showAdvanced", Any).SetValue(window, false);
                 yield return Capture(window, "2_pictures_empty", new GenerationInput { UseImages = true });
                 yield return Capture(window, "3_pictures", new GenerationInput { UseImages = true, Images = { picture } });
 

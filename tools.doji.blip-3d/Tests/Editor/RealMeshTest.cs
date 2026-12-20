@@ -18,6 +18,42 @@ namespace Doji.AI.Blip3D.Tests {
         /// <summary>The path, without its extension, of the files of the object <paramref name="name"/>.</summary>
         internal static string Stem(string name) => Path.Combine(CacheFiles.Root, "real", "shape_" + name.Replace(' ', '_'));
 
+        /// <summary>The limits of the options in the window.</summary>
+        [UnityTest, Timeout(900000)]
+        public IEnumerator CachedVoxels_FollowTheSettings([Values] bool largest) {
+            int maxTriangles = largest ? 300_000 : 1_000, textureSize = largest ? 4096 : 1024;
+            string path = Stem(RealImageTest.Picture) + ".voxels";
+            if (!File.Exists(path)) {
+                Assert.Ignore($"No cached voxels at {path}: run RealImageTest first.");
+            }
+            var (shape, texture) = VoxelCache.Load(path);
+            var watch = Stopwatch.StartNew();
+            int frames = 0;
+            var create = TexturedMesh.CreateAsync(shape, texture, maxTriangles, textureSize, new StepLog(done =>
+                Debug.Log($"SETTINGS {maxTriangles}: {done:P0} after {watch.ElapsedMilliseconds} ms, {frames} frames")));
+            while (!create.IsCompleted) {
+                frames++;
+                yield return null;
+            }
+            using var mesh = create.Result;
+            long triangles = 0;
+            for (int i = 0; i < mesh.Mesh.subMeshCount; i++) {
+                triangles += mesh.Mesh.GetIndexCount(i) / 3;
+            }
+            Debug.Log($"SETTINGS {maxTriangles}: {triangles} triangles, texture {mesh.BaseColor.width} after {watch.ElapsedMilliseconds} ms, {frames} frames");
+            Assert.That(triangles, Is.InRange(1, maxTriangles));
+            Assert.That(mesh.BaseColor.width, Is.EqualTo(textureSize));
+            Assert.That(mesh.MetallicRoughness.width, Is.EqualTo(textureSize));
+        }
+
+        private sealed class StepLog : System.IProgress<float> {
+            private readonly System.Action<float> _log;
+
+            public StepLog(System.Action<float> log) => _log = log;
+
+            public void Report(float value) => _log(value);
+        }
+
         [UnityTest]
         public IEnumerator CachedVoxels_GiveTheMeshAndGlb([Values(Caption, RealImageTest.Picture, RealCascadeTest.Name)] string name) {
             string path = Stem(name) + ".voxels";

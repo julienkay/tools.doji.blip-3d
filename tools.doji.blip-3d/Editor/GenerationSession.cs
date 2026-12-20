@@ -129,7 +129,7 @@ namespace Doji.AI.Blip3D.Editor {
                 StructureReady = voxels => Show(ObjectModel.FromVoxels(voxels)),
                 ShapeReady = shape => _ = ShowShapeAsync(shape),
             };
-            var settings = new GenerationSettings { Quality = Input.Quality, Seed = Input.Seed };
+            var settings = Input.Settings;
             var progress = new Reporter(this);
             using var mesh = Input.UseImages
                 ? await pipeline.GenerateAsync(LoadImages(), settings, progress, _cancellation.Token)
