@@ -41,7 +41,7 @@ namespace Doji.AI.Blip3D.Editor {
         private IntegerField _seed, _triangles;
         private Button _dice, _generate, _cancel;
         private Label _runStage, _runTime, _problemText;
-        private Action<int> _selectSource, _selectQuality, _selectTextureSize;
+        private Action<int> _selectSource, _selectQuality, _selectSpeed, _selectTextureSize;
         private ObjectView _view;
 
         private static GenerationSession Session => GenerationSession.Current;
@@ -164,6 +164,9 @@ namespace Doji.AI.Blip3D.Editor {
                 _input.Quality = (GenerationQuality)i;
                 UpdateInput();
             }, out _selectQuality), "High doubles the resolution of the shape. It takes many times longer, and needs a GPU with 8 GB or more."));
+
+            _options.Add(Row("Speed", Segmented(new[] { "Standard", "Fast" }, i => _input.Speed = (GenerationSpeed)i, out _selectSpeed),
+                "Fast takes half the steps in each flow. The object takes about half the time, with less detail."));
 
             _seed = new IntegerField { isDelayed = true };
             _seed.RegisterValueChangedCallback(e => {
@@ -340,6 +343,7 @@ namespace Doji.AI.Blip3D.Editor {
                 _images.Set(_input.Images);
             }
             _selectQuality((int)_input.Quality);
+            _selectSpeed((int)_input.Speed);
             _seed.SetValueWithoutNotify(_input.Seed);
             _triangles.SetValueWithoutNotify(_input.MaxTriangles);
             _selectTextureSize(Array.IndexOf(s_textureSizes, _input.TextureSize));

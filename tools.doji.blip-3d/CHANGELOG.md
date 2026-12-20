@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- `GenerationSettings.Speed` and the **Speed** option of the window. `GenerationSpeed.Fast` takes 12 sampling steps in each flow instead of 24, so the flows take about half the time.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

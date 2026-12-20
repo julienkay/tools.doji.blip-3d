@@ -14,6 +14,7 @@ The first time, AI Model Hub asks to download the models. The view shows the coa
 | Option | Effect |
 | --- | --- |
 | Detail | **High** doubles the resolution of the shape. It takes many times longer and needs a GPU with 8 GB or more. |
+| Speed | **Fast** takes 12 steps in each flow instead of 24. The object takes about half the time, with less detail. |
 | Seed | The same input and seed give the same object. While the dice is on, each object gets a new seed. |
 | Advanced > Max triangles | The largest number of triangles of the mesh, from 1,000 to 300,000. Fewer triangles make a lighter asset with less detail. |
 | Advanced > Texture size | The side of each texture in pixels. Twice the size takes four times the memory. |

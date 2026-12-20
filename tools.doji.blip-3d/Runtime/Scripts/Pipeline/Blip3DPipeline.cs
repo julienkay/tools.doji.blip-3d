@@ -105,6 +105,8 @@ namespace Doji.AI.Blip3D {
 
             private bool High => _settings.Quality == GenerationQuality.High;
 
+            private bool Fast => _settings.Speed == GenerationSpeed.Fast;
+
             public async Task<TexturedMesh> ExecuteAsync() {
                 ModelRunner.Cancellation.Value = _cancellation;
                 try {
@@ -217,7 +219,9 @@ namespace Doji.AI.Blip3D {
 
             private async Task<VoxelGrid> SampleStructureAsync(ConditionRecord record) {
                 _progress.Begin(GenerationWork.StructureFlow);
-                var parameters = _images == null ? StageParams.TextSparseStructure : StageParams.ImageSparseStructure;
+                var parameters = Fast
+                    ? _images == null ? StageParams.FastTextSparseStructure : StageParams.FastImageSparseStructure
+                    : _images == null ? StageParams.TextSparseStructure : StageParams.ImageSparseStructure;
                 Tensor<float> latent;
                 using (var tower = Tower.FromGguf(_paths[StructureTower])) {
                     var noise = Noise(new TensorShape(1, StructureChannels, StructureResolution, StructureResolution, StructureResolution));
@@ -234,13 +238,16 @@ namespace Doji.AI.Blip3D {
             private async Task<Tensor<float>> SampleShapeAsync(string file, ConditionRecord record, VoxelGrid voxels) {
                 using var tower = Tower.FromGguf(_paths[file]);
                 var noise = Noise(new TensorShape(1, voxels.Count, tower.Config.OutChannels));
-                return Own(await tower.SampleShapeAsync(record, voxels, noise, StageParams.Shape, Steps(StageParams.Shape)));
+                var parameters = Fast ? StageParams.FastShape : StageParams.Shape;
+                return Own(await tower.SampleShapeAsync(record, voxels, noise, parameters, Steps(parameters)));
             }
 
             private async Task<TextureVoxels> SampleTextureAsync(ConditionRecord record, VoxelGrid voxels, Tensor<float> shapeLatent,
                 ShapeVoxels shape) {
                 _progress.Begin(GenerationWork.TextureFlow);
-                var parameters = _images == null ? StageParams.TextTexture : StageParams.ImageTexture;
+                var parameters = Fast
+                    ? _images == null ? StageParams.FastTextTexture : StageParams.FastImageTexture
+                    : _images == null ? StageParams.TextTexture : StageParams.ImageTexture;
                 Tensor<float> latent;
                 using (var tower = Tower.FromGguf(_paths[High ? FineTextureTower : TextureTower])) {
                     var noise = Noise(new TensorShape(1, voxels.Count, tower.Config.OutChannels));

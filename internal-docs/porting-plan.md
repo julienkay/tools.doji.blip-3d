@@ -111,6 +111,15 @@ The same comparison for the texture stage, on the shape of the typewriter pictur
 
 Q4_K gives nearly the same texture as Q8_0 here: the colors and parts match, and the wear marks differ. Other noise changes far more. The texture tower therefore stays in Q4_K.
 
+The whole pipeline on the typewriter picture at 512³ (`RealImageTest.Pipeline_TimeOfEachStage`, seed 42, models of AI Model Hub). One process and one run per speed, 2026-12-20, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1. Each stage includes the load and upload of its models; Shape and Texture include their decoders:
+
+| Speed | Input | Structure | Shape | Texture | Mesh | Total |
+|---|---|---|---|---|---|---|
+| Standard (24 steps) | 7.2 s | 45.7 s | 67.2 s | 60.0 s | 39.0 s | 219 s |
+| Fast (12 steps) | 6.7 s | 24.9 s | 44.2 s | 30.8 s | 48.3 s | 155 s |
+
+The Mesh step runs on the CPU and varies from run to run.
+
 The 1024³ stages on the typewriter picture (`RealCascadeTest.Picture_GivesA1024Mesh`), with 29780 voxels at 64³ and 5027 conditioning tokens. One run per stage, 2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1. VRAM is the peak of `nvidia-smi` above idle, one value for both flows and one for both decoders:
 
 | Stage | Time | VRAM |

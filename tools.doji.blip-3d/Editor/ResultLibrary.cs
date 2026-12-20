@@ -17,6 +17,7 @@ namespace Doji.AI.Blip3D.Editor {
         /// <summary>The paths of the pictures, relative to the project if they are in it.</summary>
         public List<string> Images = new();
         public GenerationQuality Quality;
+        public GenerationSpeed Speed;
         public int Seed = 1;
         public int MaxTriangles = GenerationSettings.DefaultMaxTriangles;
         public int TextureSize = GenerationSettings.DefaultTextureSize;
@@ -24,7 +25,7 @@ namespace Doji.AI.Blip3D.Editor {
         public bool IsComplete => UseImages ? Images.Count > 0 : !string.IsNullOrWhiteSpace(Prompt);
 
         public GenerationSettings Settings => new() {
-            Quality = Quality, Seed = Seed, MaxTriangles = MaxTriangles, TextureSize = TextureSize
+            Quality = Quality, Speed = Speed, Seed = Seed, MaxTriangles = MaxTriangles, TextureSize = TextureSize
         };
 
         public GenerationInput Clone() {

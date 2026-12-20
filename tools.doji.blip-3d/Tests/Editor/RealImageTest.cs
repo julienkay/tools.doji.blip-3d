@@ -191,5 +191,40 @@ namespace Doji.AI.Blip3D.Tests {
             VoxelCache.Save(RealMeshTest.Stem(Picture) + ".voxels", shape, texture);
             yield return RealMeshTest.Write(Picture, shape, texture);
         }
+
+        /// <summary>
+        /// The picture through <see cref="Blip3DPipeline"/> at one speed, with the models of AI Model Hub. Logs the time of
+        /// each stage. Run each speed in its own process.
+        /// </summary>
+        [Explicit("Profiling: runs the whole pipeline.")]
+        [UnityTest, Timeout(3600000)]
+        public IEnumerator Pipeline_TimeOfEachStage([Values] GenerationSpeed speed) {
+            var image = LoadPicture();
+            var stages = new List<(GenerationStage Stage, double Start)>();
+            var watch = Stopwatch.StartNew();
+            var progress = new StageClock(stage => {
+                if (stages.Count == 0 || stages[^1].Stage != stage) {
+                    stages.Add((stage, watch.Elapsed.TotalSeconds));
+                }
+            });
+            var settings = new GenerationSettings { Seed = 42, Speed = speed };
+            var task = new Blip3DPipeline().GenerateAsync(new[] { image }, settings, progress);
+            while (!task.IsCompleted) {
+                yield return null;
+            }
+            double end = watch.Elapsed.TotalSeconds;
+            using var mesh = task.Result;
+            var times = stages.Select((s, i) => $"{s.Stage} {(i + 1 < stages.Count ? stages[i + 1].Start : end) - s.Start:F1} s");
+            Debug.Log($"TIME {speed}: {string.Join(", ", times)}; total {end:F1} s; {mesh.Mesh.triangles.Length / 3} triangles");
+        }
+
+        /// <summary>Passes the stage of each report on at once.</summary>
+        private sealed class StageClock : IProgress<GenerationProgress> {
+            private readonly Action<GenerationStage> _stage;
+
+            public StageClock(Action<GenerationStage> stage) => _stage = stage;
+
+            public void Report(GenerationProgress value) => _stage(value.Stage);
+        }
     }
 }
