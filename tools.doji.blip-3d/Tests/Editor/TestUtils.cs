@@ -1,3 +1,4 @@
+using Doji.AI.ModelHub;
 using System;
 using System.Globalization;
 using System.IO;
@@ -53,8 +54,8 @@ namespace Doji.AI.Blip3D.Tests {
 
     /// <summary>
     /// Files that the tools/ scripts write to .cache of the repository: the tiny random test models in .cache/tiny,
-    /// the converted real models in .cache/gguf and their reference data in .cache/real. A test that needs a missing
-    /// file is ignored.
+    /// converted real models in .cache/gguf and reference data in .cache/real. The published real models come from AI Model
+    /// Hub. A test that needs a missing file is ignored.
     /// </summary>
     internal static class CacheFiles {
 
@@ -66,8 +67,22 @@ namespace Doji.AI.Blip3D.Tests {
             }
         }
 
+        /// <summary>The path of a real model: in .cache/gguf if it is there, or else in AI Model Hub. The file does not exist
+        /// if neither has it.</summary>
+        public static string Model(string file) {
+            string path = System.IO.Path.Combine(Root, "gguf", file);
+            if (File.Exists(path)) {
+                return path;
+            }
+            try {
+                return Hub.GetFilePath(Blip3DPipeline.ModelId, file);
+            } catch (FileNotFoundException) {
+                return path;
+            }
+        }
+
         public static string Path(string folder, string file, string howToMake) {
-            string path = System.IO.Path.Combine(Root, folder, file);
+            string path = folder == "gguf" ? Model(file) : System.IO.Path.Combine(Root, folder, file);
             if (!File.Exists(path)) {
                 Assert.Ignore($"{path} is missing. Run {howToMake}.");
             }

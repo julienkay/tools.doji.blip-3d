@@ -138,7 +138,7 @@ namespace Doji.AI.Blip3D.Tests {
         }
 
         /// <summary>
-        /// Makes an object as the window does, with the files in .cache/gguf, and logs the longest frames of each stage.
+        /// Makes an object as the window does, with the files of AI Model Hub, and logs the longest frames of each stage.
         /// </summary>
         [Explicit("Runs the real models.")]
         [UnityTest, Timeout(3600000)]
@@ -151,7 +151,7 @@ namespace Doji.AI.Blip3D.Tests {
             GenerationSession.Finished += OnFinished;
             var window = EditorWindow.CreateWindow<Blip3DWindow>();
             try {
-                GenerationSession.ModelFolder = Path.Combine(CacheFiles.Root, "gguf");
+                GenerationSession.ModelFolder = "";
                 library.Folder = Folder;
                 var input = new GenerationInput { UseImages = true, Images = { picture }, Seed = 42 };
                 typeof(Blip3DWindow).GetField("_input", Any).SetValue(window, input);
@@ -206,7 +206,7 @@ namespace Doji.AI.Blip3D.Tests {
             string picture = CacheFiles.Path("real", "typewriter.png", "tools/make_dino_reference.py");
             int count = ResultLibrary.instance.Results.Count;
             try {
-                GenerationSession.ModelFolder = Path.Combine(CacheFiles.Root, "gguf");
+                GenerationSession.ModelFolder = "";
                 GenerationSession.Start(new GenerationInput { UseImages = true, Images = { picture }, Seed = 42 });
                 while (GenerationSession.Current is { } session && session.Progress.Stage < GenerationStage.Structure) {
                     yield return null;
@@ -235,7 +235,7 @@ namespace Doji.AI.Blip3D.Tests {
             string modelFolder = GenerationSession.ModelFolder;
             var window = EditorWindow.CreateWindow<Blip3DWindow>();
             try {
-                GenerationSession.ModelFolder = Path.Combine(CacheFiles.Root, "gguf");
+                GenerationSession.ModelFolder = "";
                 var input = new GenerationInput { Prompt = "a red chair", Seed = 42 };
                 GenerationSession.Start(input);
                 while (GenerationSession.Current is { Preview: null }) {

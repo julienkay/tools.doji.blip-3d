@@ -48,7 +48,7 @@ namespace Doji.AI.Blip3D.Tests {
                 var inputs = RealFlowTest.GetInputs();
                 var coarse = RealFlowTest.Grid(inputs);
                 using var latent = new Tensor<float>(new TensorShape(1, coarse.Count, 32), inputs.Latent);
-                using var decoder = ShapeDecoder.FromGguf(Gguf("trellis2_shape_dec_f16.gguf", "tools/convert_shape_decoder.py"), Backend);
+                using var decoder = ShapeDecoder.FromGguf(Gguf("trellis2_shape_dec_q8_0.gguf", "tools/convert_shape_decoder.py"), Backend);
                 var watch = Stopwatch.StartNew();
                 var fine = SyncTask.Run(decoder.UpsampleAsync(latent, coarse, sync: true));
                 Debug.Log($"CASCADE {coarse.Count} voxels at 32³ give {fine.Count} at 64³ in {watch.ElapsedMilliseconds} ms (with the upload)");
@@ -107,14 +107,14 @@ namespace Doji.AI.Blip3D.Tests {
 
             var watch = Stopwatch.StartNew();
             ShapeVoxels shape;
-            using (var decoder = ShapeDecoder.FromGguf(Gguf("trellis2_shape_dec_f16.gguf", "tools/convert_shape_decoder.py"), Backend)) {
+            using (var decoder = ShapeDecoder.FromGguf(Gguf("trellis2_shape_dec_q8_0.gguf", "tools/convert_shape_decoder.py"), Backend)) {
                 shape = SyncTask.Run(decoder.DecodeAsync(shapeLatent, voxels, sync: true));
             }
             Debug.Log($"CASCADE shape decoder: {voxels.Count} -> {string.Join(" -> ", shape.Subdivisions.Counts)} voxels at {shape.Resolution}³ in {watch.ElapsedMilliseconds} ms (with the upload)");
             Assert.That(shape.Features.All(float.IsFinite));
             watch.Restart();
             TextureVoxels texture;
-            using (var decoder = TextureDecoder.FromGguf(Gguf("trellis2_tex_dec_f16.gguf", "tools/convert_shape_decoder.py --decoder tex"), Backend)) {
+            using (var decoder = TextureDecoder.FromGguf(Gguf("trellis2_tex_dec_q8_0.gguf", "tools/convert_shape_decoder.py --decoder tex"), Backend)) {
                 texture = SyncTask.Run(decoder.DecodeAsync(textureLatent, voxels, shape, sync: true));
             }
             Debug.Log($"CASCADE texture decoder: {watch.ElapsedMilliseconds} ms (with the upload)");

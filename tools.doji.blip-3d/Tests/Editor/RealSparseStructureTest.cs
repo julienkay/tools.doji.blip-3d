@@ -162,7 +162,7 @@ namespace Doji.AI.Blip3D.Tests {
         /// the decoder.
         /// </summary>
         internal static VoxelGrid Decode(Tensor<float> latent, string file) {
-            string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", Decoder);
+            string path = CacheFiles.Model(Decoder);
             if (!System.IO.File.Exists(path)) {
                 Debug.Log($"{path} is missing: not decoded. Run tools/convert_ss_decoder.py.");
                 return null;

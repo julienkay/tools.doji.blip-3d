@@ -125,12 +125,12 @@ namespace Doji.AI.Blip3D.Tests {
                 Assert.That(std, Is.InRange(0.2, 5.0));
 
                 shape.Unload();
-                var f16 = DecodeShape(latent, voxels, stem, "trellis2_shape_dec_f16.gguf");
-                var q8 = DecodeShape(latent, voxels, stem + "_q8_0", "trellis2_shape_dec_q8_0.gguf");
+                var q8 = DecodeShape(latent, voxels, stem, "trellis2_shape_dec_q8_0.gguf");
+                var f16 = DecodeShape(latent, voxels, stem + "_f16", "trellis2_shape_dec_f16.gguf");
                 if (f16 != null && q8 != null) {
                     CompareDecoders(f16, q8);
                 }
-                return (f16, f16 != null ? Texture(record, voxels, latent, f16, textureParams, owned) : null);
+                return (q8, q8 != null ? Texture(record, voxels, latent, q8, textureParams, owned) : null);
             } finally {
                 owned.ForEach(o => o.Dispose());
             }
@@ -148,11 +148,11 @@ namespace Doji.AI.Blip3D.Tests {
         /// </summary>
         private static TextureVoxels Texture(ConditionRecord record, VoxelGrid voxels, Tensor<float> shapeLatent, ShapeVoxels shape,
             StageParams parameters, List<Tensor> owned) {
-            string towerPath = System.IO.Path.Combine(CacheFiles.Root, "gguf", TextureTowerFile);
-            string f16Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_f16.gguf");
-            string q8Path = System.IO.Path.Combine(CacheFiles.Root, "gguf", "trellis2_tex_dec_q8_0.gguf");
-            if (!System.IO.File.Exists(towerPath) || !System.IO.File.Exists(f16Path)) {
-                Debug.Log($"{towerPath} or {f16Path} is missing: no texture. Run tools/fetch_tower.py tex, tools/convert_tower.py tex " +
+            string towerPath = CacheFiles.Model(TextureTowerFile);
+            string f16Path = CacheFiles.Model("trellis2_tex_dec_f16.gguf");
+            string q8Path = CacheFiles.Model("trellis2_tex_dec_q8_0.gguf");
+            if (!System.IO.File.Exists(towerPath) || !System.IO.File.Exists(q8Path)) {
+                Debug.Log($"{towerPath} or {q8Path} is missing: no texture. Run tools/fetch_tower.py tex, tools/convert_tower.py tex " +
                           "and tools/convert_shape_decoder.py --decoder tex.");
                 return null;
             }
@@ -183,7 +183,7 @@ namespace Doji.AI.Blip3D.Tests {
                 return output;
             }
 
-            var texture = DecodeTexture(f16Path);
+            var texture = DecodeTexture(q8Path);
             var names = new[] { "red", "green", "blue", "metallic", "roughness", "alpha" };
             var means = new double[texture.Channels];
             for (int n = 0; n < texture.Count; n++) {
@@ -192,16 +192,16 @@ namespace Doji.AI.Blip3D.Tests {
                 }
             }
             Debug.Log("Mean attributes: " + string.Join(", ", names.Select((name, c) => $"{name} {means[c]:F3}")));
-            if (System.IO.File.Exists(q8Path)) {
-                var q8 = DecodeTexture(q8Path);
+            if (System.IO.File.Exists(f16Path)) {
+                var f16 = DecodeTexture(f16Path);
                 double sum = 0, max = 0;
-                for (int i = 0; i < q8.Features.Length; i++) {
-                    double d = System.Math.Abs(q8.Features[i] - texture.Features[i]);
+                for (int i = 0; i < f16.Features.Length; i++) {
+                    double d = System.Math.Abs(f16.Features[i] - texture.Features[i]);
                     sum += d;
                     max = System.Math.Max(max, d);
                 }
-                Debug.Log($"Q8_0 texture decoder against float16: attributes differ by {sum / q8.Features.Length:G3} on average, {max:G3} at most");
-                Assert.That(sum / q8.Features.Length, Is.LessThan(0.02));
+                Debug.Log($"Q8_0 texture decoder against float16: attributes differ by {sum / f16.Features.Length:G3} on average, {max:G3} at most");
+                Assert.That(sum / f16.Features.Length, Is.LessThan(0.02));
             }
 
             return texture;
@@ -213,7 +213,7 @@ namespace Doji.AI.Blip3D.Tests {
         /// output, or null without the file.
         /// </summary>
         internal static ShapeVoxels DecodeShape(Tensor<float> latent, VoxelGrid voxels, string file, string decoderFile) {
-            string path = System.IO.Path.Combine(CacheFiles.Root, "gguf", decoderFile);
+            string path = CacheFiles.Model(decoderFile);
             if (!System.IO.File.Exists(path)) {
                 Debug.Log($"{path} is missing: not decoded. Run tools/convert_shape_decoder.py.");
                 return null;

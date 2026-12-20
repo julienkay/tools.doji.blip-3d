@@ -140,7 +140,7 @@ namespace Doji.AI.Blip3D.Tests {
                 var record = RealImageTest.Encode(owned);
                 var shapeLatent = new Tensor<float>(new TensorShape(1, voxels.Count, Channels), inputs.Latent);
                 owned.Add(shapeLatent);
-                var shape = RealShapeTest.DecodeShape(shapeLatent, voxels, "texture_variants", "trellis2_shape_dec_f16.gguf");
+                var shape = RealShapeTest.DecodeShape(shapeLatent, voxels, "texture_variants", "trellis2_shape_dec_q8_0.gguf");
                 foreach (var (name, file, integer, seed) in variants) {
                     BlockQuant.IntegerDotProducts = integer;
                     Tower.IntegerAttention = integer;
@@ -158,7 +158,7 @@ namespace Doji.AI.Blip3D.Tests {
                     // One decoder for all variants, with the float32 arithmetic of the reference.
                     BlockQuant.IntegerDotProducts = false;
                     TextureVoxels texture;
-                    using (var decoder = TextureDecoder.FromGguf(CacheFiles.Path("gguf", "trellis2_tex_dec_f16.gguf", "tools/convert_shape_decoder.py --decoder tex"), Backend)) {
+                    using (var decoder = TextureDecoder.FromGguf(CacheFiles.Path("gguf", "trellis2_tex_dec_q8_0.gguf", "tools/convert_shape_decoder.py --decoder tex"), Backend)) {
                         texture = SyncTask.Run(decoder.DecodeAsync(latent, voxels, shape, sync: true));
                     }
                     reference ??= texture.Features;
@@ -211,7 +211,7 @@ namespace Doji.AI.Blip3D.Tests {
                     float[] values = latent.DownloadToArray();
                     reference ??= values;
                     Debug.Log($"LATENT {name}: relative RMS error {RelativeError(reference, values):F4}");
-                    RealShapeTest.DecodeShape(latent, voxels, "variant_" + name, "trellis2_shape_dec_f16.gguf");
+                    RealShapeTest.DecodeShape(latent, voxels, "variant_" + name, "trellis2_shape_dec_q8_0.gguf");
                 }
             } finally {
                 BlockQuant.IntegerDotProducts = products;

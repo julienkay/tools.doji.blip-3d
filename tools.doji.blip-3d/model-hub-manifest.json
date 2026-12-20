@@ -3,6 +3,7 @@
   "models": [
     {
       "id": "julienkay/BLIP-3D-gguf",
+      "revision": "85d4a1ede840cfde44906bc369aa32d20df52e97",
       "files": [
         { "path": "blip3d_ss_q4_k.gguf" },
         { "path": "trellis_ss_dec_f16.gguf" },
