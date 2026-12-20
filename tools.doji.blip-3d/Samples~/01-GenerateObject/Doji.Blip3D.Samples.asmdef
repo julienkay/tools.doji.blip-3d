@@ -2,7 +2,8 @@
     "name": "Doji.Blip3D.Samples",
     "rootNamespace": "Doji.AI.Blip3D.Samples",
     "references": [
-        "GUID:7193ce2a529a4c6b9b0aaa440d6ac66f"
+        "Doji.Blip3D",
+        "glTFast"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

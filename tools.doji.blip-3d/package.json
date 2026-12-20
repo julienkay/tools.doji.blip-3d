@@ -13,14 +13,9 @@
   "documentationUrl": "https://docs.doji-tech.com/tools.doji.blip-3d",
   "samples": [
     {
-      "displayName": "Shared Sample Assets (Required)",
-      "description": "Shared resources for samples. All other samples depend on this being imported.",
-      "path": "Samples~/00-SharedSampleAssets"
-    },
-    {
-      "displayName": "Basic Sample",
-      "description": "Basic example on how to use BLIP-3D.",
-      "path": "Samples~/01-BasicSample"
+      "displayName": "Generate an object",
+      "description": "Makes an object from a prompt or pictures in Play mode, shows it in the scene and saves it as a GLB file.",
+      "path": "Samples~/01-GenerateObject"
     }
   ],
   "dependencies": {
