@@ -31,6 +31,7 @@ namespace Doji.AI.Blip3D.Tests {
         private const ulong ExpectedHash = 0x50456426759AC802;
 
         private static string ShellPath => Path.Combine(CacheFiles.Root, "real", "shell_typewriter.bin");
+        private static string SimplifiedPath => Path.Combine(CacheFiles.Root, "real", "simplified_typewriter.bin");
 
         [UnityTest, Timeout(1800000)]
         public IEnumerator Simplify_GivesTheSameMesh() {
@@ -54,6 +55,9 @@ namespace Doji.AI.Blip3D.Tests {
                         times.Add(ms);
                         Debug.Log($"BENCH run {rep}: {ms:F0} ms, {steps} steps, {mesh.Faces.Length} faces, hash {hash:X16}");
                         Assert.That(hash, Is.EqualTo(ExpectedHash), "The simplified mesh changed.");
+                        if (!File.Exists(SimplifiedPath)) {
+                            Save(SimplifiedPath, mesh);
+                        }
                     } finally {
                         mesh.Dispose();
                     }
@@ -66,6 +70,46 @@ namespace Doji.AI.Blip3D.Tests {
             Debug.Log($"BENCH median {times.OrderBy(t => t).ElementAt(times.Count / 2):F0} ms");
         }
 
+        /// <summary>Times <see cref="UnwrappedMesh.CreateAsync"/> on the simplified shell that <see cref="Simplify_GivesTheSameMesh"/> saves.</summary>
+        [UnityTest, Timeout(1800000)]
+        public IEnumerator Unwrap_EachPart() {
+            if (!File.Exists(SimplifiedPath)) {
+                Assert.Ignore("Run Simplify_GivesTheSameMesh first.");
+            }
+            int reps = int.Parse(Environment.GetEnvironmentVariable("BLIP_REPS") ?? "3");
+            for (int rep = 0; rep < reps; rep++) {
+                var (vertices, faces) = Load(SimplifiedPath);
+                var mesh = new TriangleMesh(Allocator.Persistent);
+                try {
+                    mesh.Vertices.AddRange(vertices);
+                    mesh.Faces.AddRange(faces);
+                    var watch = Stopwatch.StartNew();
+                    using var unwrapped = SyncTask.Run(UnwrappedMesh.CreateAsync(mesh, Allocator.Persistent, JobWait.Blocking));
+                    ulong hash = 14695981039346656037UL;
+                    foreach (var uv in unwrapped.UV) {
+                        hash = (hash ^ math.hash(uv)) * 1099511628211UL;
+                    }
+                    foreach (var f in unwrapped.Faces) {
+                        hash = (hash ^ math.hash(f)) * 1099511628211UL;
+                    }
+                    Debug.Log($"BENCH unwrap run {rep}: {watch.ElapsedMilliseconds} ms, {unwrapped.Positions.Length} vertices, hash {hash:X16}");
+                } finally {
+                    mesh.Dispose();
+                    vertices.Dispose();
+                    faces.Dispose();
+                }
+                yield return null;
+            }
+        }
+
+        private static void Save(string path, TriangleMesh mesh) {
+            using var writer = new BinaryWriter(File.Create(path));
+            writer.Write(mesh.Vertices.Length);
+            writer.Write(mesh.Vertices.AsArray().Reinterpret<byte>(12).ToArray());
+            writer.Write(mesh.Faces.Length);
+            writer.Write(mesh.Faces.AsArray().Reinterpret<byte>(12).ToArray());
+        }
+
         private static void MakeShell() {
             string voxels = RealMeshTest.Stem(RealImageTest.Picture) + ".voxels";
             if (!File.Exists(voxels)) {
@@ -75,15 +119,13 @@ namespace Doji.AI.Blip3D.Tests {
             using var steps = new TexturedMesh.Steps();
             steps.ExtractAsync(shape, JobWait.Blocking).GetAwaiter().GetResult();
             steps.RemeshAsync(shape.Resolution, JobWait.Blocking).GetAwaiter().GetResult();
-            using var writer = new BinaryWriter(File.Create(ShellPath));
-            writer.Write(steps.Shell.Vertices.Length);
-            writer.Write(steps.Shell.Vertices.AsArray().Reinterpret<byte>(12).ToArray());
-            writer.Write(steps.Shell.Faces.Length);
-            writer.Write(steps.Shell.Faces.AsArray().Reinterpret<byte>(12).ToArray());
+            Save(ShellPath, steps.Shell);
         }
 
-        private static (NativeArray<float3>, NativeArray<int3>) LoadShell() {
-            using var reader = new BinaryReader(File.OpenRead(ShellPath));
+        private static (NativeArray<float3>, NativeArray<int3>) LoadShell() => Load(ShellPath);
+
+        private static (NativeArray<float3>, NativeArray<int3>) Load(string path) {
+            using var reader = new BinaryReader(File.OpenRead(path));
             int count = reader.ReadInt32();
             using var vertexBytes = new NativeArray<byte>(reader.ReadBytes(count * 12), Allocator.Temp);
             var vertices = new NativeArray<float3>(vertexBytes.Reinterpret<float3>(1), Allocator.Persistent);

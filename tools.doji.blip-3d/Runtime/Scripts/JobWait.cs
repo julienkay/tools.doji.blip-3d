@@ -33,6 +33,9 @@ namespace Doji.AI.Blip3D {
 
         public static JobWait Frames(CancellationToken cancellation) => new(false, cancellation);
 
+        /// <summary>Whether the wait completes each job at once.</summary>
+        public bool IsBlocking => _blocking;
+
         /// <summary>Waits for the job. It never throws for a cancellation, because the caller still owns the buffers of
         /// the job and its result.</summary>
         public async Task For(JobHandle job) {

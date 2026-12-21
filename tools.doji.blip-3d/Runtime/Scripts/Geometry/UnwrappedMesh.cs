@@ -36,8 +36,14 @@ namespace Doji.AI.Blip3D {
                 atlas.AddMesh(positions.GetSubArray(vertex, charts.VertexOffsets[c + 1] - vertex),
                     charts.Indices.AsArray().GetSubArray(index, charts.IndexOffsets[c + 1] - index));
             }
-            atlas.ComputeCharts();
-            atlas.PackCharts();
+            // The atlas waits for its jobs on the main thread. Over frames, the main thread can schedule GPU work meanwhile.
+            if (wait.IsBlocking) {
+                atlas.ComputeCharts();
+                atlas.PackCharts();
+            } else {
+                await atlas.ComputeChartsAsync();
+                await atlas.PackChartsAsync();
+            }
 
             var result = new UnwrappedMesh {
                 Positions = new NativeList<float3>(allocator), Normals = new NativeList<float3>(allocator),

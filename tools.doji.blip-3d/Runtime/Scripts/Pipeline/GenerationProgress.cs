@@ -56,7 +56,8 @@ namespace Doji.AI.Blip3D {
             (GenerationStage.Shape, 15, 70),
             (GenerationStage.Texture, 73, 580),
             (GenerationStage.Texture, 12, 61),
-            (GenerationStage.Mesh, 35, 121),
+            // Only the bake: the other mesh steps run during the texture flow.
+            (GenerationStage.Mesh, 7, 25),
         };
 
         private readonly bool _high;

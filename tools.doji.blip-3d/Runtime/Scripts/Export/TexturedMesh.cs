@@ -48,7 +48,7 @@ namespace Doji.AI.Blip3D {
         /// <remarks>
         /// The steps are those of TRELLIS.2's <c>to_glb</c> with remeshing: fill small holes, wrap the mesh in a closed
         /// shell, simplify it, unwrap it and bake the voxels into textures. The work runs in jobs, and frames go on
-        /// while they run. Only the unwrap keeps the main thread busy, for some seconds.
+        /// while they run.
         /// </remarks>
         /// <param name="shape">The voxels of the shape.</param>
         /// <param name="texture">The attributes of the same voxels.</param>
@@ -74,6 +74,50 @@ namespace Doji.AI.Blip3D {
             await Step(steps.SimplifyAsync(targetFaces, wait), 0.75f);
             await Step(steps.UnwrapAsync(wait), 0.9f);
             return await steps.BakeAsync(texture, textureSize, wait);
+        }
+
+        /// <summary>
+        /// Makes the mesh of <paramref name="shape"/> on the CPU while <paramref name="sampleTexture"/> makes its texture
+        /// voxels on the GPU, then bakes them.
+        /// </summary>
+        /// <remarks>
+        /// The result is that of <see cref="CreateAsync(ShapeVoxels, TextureVoxels, int, int, IProgress{float}, CancellationToken)"/>.
+        /// <paramref name="progress"/> covers only the bake, which starts when both are done.
+        /// </remarks>
+        internal static async Task<TexturedMesh> CreateAsync(ShapeVoxels shape, Func<Task<TextureVoxels>> sampleTexture,
+            int targetFaces, int textureSize, IProgress<float> progress, CancellationToken cancellationToken) {
+            var wait = JobWait.Frames(cancellationToken);
+            using var steps = new Steps();
+            async Task Geometry() {
+                await steps.ExtractAsync(shape, wait);
+                await steps.RemeshAsync(shape.Resolution, wait);
+                await steps.SimplifyAsync(targetFaces, wait);
+                await steps.UnwrapAsync(wait);
+            }
+            var geometry = Geometry();
+            Task<TextureVoxels> texture;
+            try {
+                texture = sampleTexture();
+            } catch {
+                await Settle(geometry);
+                throw;
+            }
+            // The steps own the buffers of running jobs, so both tasks end before they are disposed.
+            await Settle(texture);
+            await Settle(geometry);
+            var voxels = await texture;
+            await geometry;
+            wait.ThrowIfCancelled();
+            progress?.Report(0f);
+            return await steps.BakeAsync(voxels, textureSize, wait);
+        }
+
+        private static async Task Settle(Task task) {
+            try {
+                await task;
+            } catch {
+                // The caller reads the exception from the task.
+            }
         }
 
         public void Dispose() {

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 - `GenerationSettings.Speed` and the **Speed** option of the window. `GenerationSpeed.Fast` takes 12 sampling steps in each flow instead of 24, so the flows take about half the time.
 
+### Changed
+
+- The mesh steps that need only the shape (extraction, remeshing, simplification and unwrapping) run on the CPU while the texture flow runs on the GPU. Only the texture bake is left after the texture flow, so a generation takes less time.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

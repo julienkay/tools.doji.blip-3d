@@ -140,12 +140,13 @@ namespace Doji.AI.Blip3D {
                     _cancellation.ThrowIfCancellationRequested();
                     _pipeline.ShapeReady?.Invoke(shape);
 
-                    var texture = await SampleTextureAsync(fineRecord, voxels, shapeLatent, shape);
-                    DisposeTensors();
-
-                    _progress.Begin(GenerationWork.Mesh);
-                    return await TexturedMesh.CreateAsync(shape, texture, _settings.MaxTriangles, _settings.TextureSize,
-                        new Reporter(_progress.Report), _cancellation);
+                    // The mesh steps that need only the shape run on the CPU while the texture flow runs on the GPU.
+                    return await TexturedMesh.CreateAsync(shape, async () => {
+                        var texture = await SampleTextureAsync(fineRecord, voxels, shapeLatent, shape);
+                        DisposeTensors();
+                        _progress.Begin(GenerationWork.Mesh);
+                        return texture;
+                    }, _settings.MaxTriangles, _settings.TextureSize, new Reporter(_progress.Report), _cancellation);
                 } finally {
                     DisposeTensors();
                 }
