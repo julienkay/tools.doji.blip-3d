@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using NUnit.Framework;
+using Unity.InferenceEngine;
+using Debug = UnityEngine.Debug;
+
+namespace Doji.AI.Blip3D.Tests {
+
+    /// <summary>
+    /// PROBE (temporary): samplers with fewer passes on the shape stage of the cached typewriter inputs
+    /// (<see cref="RealFlowTest"/>). The GPU computes the velocities; the steps run on the CPU in double. Each latent is
+    /// kept in .cache/sampler, so a rerun computes only new variants.
+    /// SAMPLER_VARIANTS: "method:steps[:reuse]" with method euler, ab2 or dpm2m, and reuse 1 to reuse the guidance of the
+    /// step before on every other guided step.
+    /// </summary>
+    public class SamplerProbeTest {
+
+        private const int Channels = 32;
+        private static string Dir => Path.Combine(CacheFiles.Root, "sampler");
+
+        private sealed class Flow : IDisposable {
+            public Tower Tower;
+            public Tensor<float> Pair, Cond, Uncond, Coords;
+            public int Passes, Rows;
+            public double Seconds;
+
+            public float[] Velocity(float[] x, double t, Tensor<float> cond) {
+                var watch = Stopwatch.StartNew();
+                using var tx = new Tensor<float>(new TensorShape(1, x.Length / Channels, Channels), x);
+                using var tt = new Tensor<float>(new TensorShape(1), new[] { (float)(1000 * t) });
+                var v = SyncTask.Run(Tower.StructuredLatentFlow.ExecuteAsync(tx, Coords, tt, cond, sync: true)).DownloadToArray();
+                Seconds += watch.Elapsed.TotalSeconds;
+                Passes++;
+                Rows += cond.shape[0];
+                return v;
+            }
+
+            public void Dispose() {
+                Tower.Dispose();
+                Pair.Dispose();
+                Cond.Dispose();
+                Uncond.Dispose();
+                Coords.Dispose();
+            }
+        }
+
+        [Explicit("Probe: samples the shape stage many times.")]
+        [Test, Timeout(7200000)]
+        public void Shape_Samplers() {
+            Directory.CreateDirectory(Dir);
+            var inputs = RealFlowTest.GetInputs();
+            int tokens = inputs.Tokens, width = inputs.Cond.Length / 2 / tokens, half = inputs.Cond.Length / 2;
+            using var flow = new Flow {
+                Tower = Tower.FromGguf(CacheFiles.Path("gguf", RealShapeTest.ShapeTowerFile, "tools/convert_tower.py shape"), BackendType.GPUCompute),
+                Pair = new Tensor<float>(new TensorShape(2, tokens, width), inputs.Cond),
+                Cond = new Tensor<float>(new TensorShape(1, tokens, width), inputs.Cond.AsSpan(0, half).ToArray()),
+                Uncond = new Tensor<float>(new TensorShape(1, tokens, width), inputs.Cond.AsSpan(half).ToArray()),
+                Coords = new Tensor<float>(new TensorShape(inputs.Voxels, 3), inputs.Coords),
+            };
+            float[] noise = RealSparseStructureTest.Gaussian(inputs.Voxels * Channels, 1);
+            string env = Environment.GetEnvironmentVariable("SAMPLER_VARIANTS");
+            var variants = string.IsNullOrEmpty(env) ? new[] { "euler:48", "euler:24", "euler:12" } : env.Split(',');
+            float[] reference = Get(flow, noise, "euler:48"), standard = Get(flow, noise, "euler:24"), fast = Get(flow, noise, "euler:12");
+            Debug.Log($"SAMPLER cached latent vs euler:24 {RealFlowTest.RelativeError(standard, inputs.Latent):F4}");
+            foreach (string variant in variants) {
+                float[] latent = Get(flow, noise, variant);
+                Debug.Log($"SAMPLER {variant,-14} vs 48: {RealFlowTest.RelativeError(reference, latent):F4}  vs 24: {RealFlowTest.RelativeError(standard, latent):F4}  vs 12: {RealFlowTest.RelativeError(fast, latent):F4}");
+            }
+            string decode = Environment.GetEnvironmentVariable("SAMPLER_DECODE");
+            if (!string.IsNullOrEmpty(decode)) {
+                var voxels = RealFlowTest.Grid(inputs);
+                flow.Tower.Unload();
+                foreach (string variant in decode.Split(',')) {
+                    if (File.Exists(Path.Combine(CacheFiles.Root, "real", "sampler_" + variant.Replace(':', '_') + "_mesh.obj"))) {
+                        continue;
+                    }
+                    using var latent = new Tensor<float>(new TensorShape(1, inputs.Voxels, Channels), Get(flow, noise, variant));
+                    RealShapeTest.DecodeShape(latent, voxels, "sampler_" + variant.Replace(':', '_'), "trellis2_shape_dec_q8_0.gguf");
+                }
+            }
+        }
+
+        private static float[] Get(Flow flow, float[] noise, string variant) {
+            string path = Path.Combine(Dir, "shape_" + variant.Replace(':', '_') + ".bin");
+            if (File.Exists(path)) {
+                return MemoryMarshal.Cast<byte, float>(File.ReadAllBytes(path)).ToArray();
+            }
+            flow.Passes = flow.Rows = 0;
+            flow.Seconds = 0;
+            var latent = Sample(flow, noise, variant);
+            File.WriteAllBytes(path, MemoryMarshal.AsBytes(new ReadOnlySpan<float>(latent)).ToArray());
+            Debug.Log($"SAMPLED {variant}: {flow.Passes} passes, {flow.Rows} rows, {flow.Seconds:F1} s");
+            return latent;
+        }
+
+        /// <summary>The guided velocity with the CFG rescale of the shape stage (population std), as FlowEulerSampler.</summary>
+        private static double[] Guided(double[] x, float[] vc, float[] vu, double t, StageParams p) {
+            int n = x.Length;
+            double a = 1 - FlowEulerSampler.SigmaMin, b = FlowEulerSampler.SigmaMin + (1 - FlowEulerSampler.SigmaMin) * t;
+            var pred = new double[n];
+            double sp = 0, sp2 = 0, sc = 0, sc2 = 0;
+            for (int i = 0; i < n; i++) {
+                pred[i] = p.Cfg * vc[i] + (1 - p.Cfg) * vu[i];
+                double x0p = a * x[i] - b * vc[i], x0c = a * x[i] - b * pred[i];
+                sp += x0p; sp2 += x0p * x0p; sc += x0c; sc2 += x0c * x0c;
+            }
+            double stdP = Math.Sqrt(Math.Max(sp2 / n - (sp / n) * (sp / n), 0)), stdC = Math.Sqrt(Math.Max(sc2 / n - (sc / n) * (sc / n), 0));
+            double ratio = stdP / stdC, r = p.Rescale;
+            for (int i = 0; i < n; i++) {
+                double x0c = a * x[i] - b * pred[i];
+                double x0 = r * x0c * ratio + (1 - r) * x0c;
+                pred[i] = (a * x[i] - x0) / b;
+            }
+            return pred;
+        }
+
+        private static float[] Sample(Flow flow, float[] noise, string variant) {
+            string[] parts = variant.Split(':');
+            string method = parts[0];
+            int steps = int.Parse(parts[1]);
+            bool reuse = parts.Length > 2 && parts[2] == "1";
+            var sp = StageParams.Shape;
+            var p = new StageParams(steps, sp.Cfg, sp.Rescale, sp.Interval, sp.RescaleT);
+            double[] times = p.Times();
+            int n = noise.Length;
+            var x = noise.Select(v => (double)v).ToArray();
+            double[] previous = null, previousX0 = null;
+            double previousH = 0, previousLambda = 0;
+            float[] delta = null;
+            bool previousGuided = false;
+            int guidedIndex = 0;
+            for (int s = 0; s < steps; s++) {
+                double t = times[s], tPrev = times[s + 1], h = t - tPrev;
+                bool guided = p.Guided(t);
+                var xf = x.Select(v => (float)v).ToArray();
+                double[] pred;
+                if (!guided) {
+                    pred = flow.Velocity(xf, t, flow.Cond).Select(v => (double)v).ToArray();
+                } else {
+                    float[] vc, vu;
+                    if (reuse && guidedIndex % 2 == 1 && delta != null) {
+                        vc = flow.Velocity(xf, t, flow.Cond);
+                        vu = new float[n];
+                        for (int i = 0; i < n; i++) vu[i] = vc[i] - delta[i];
+                    } else {
+                        var both = flow.Velocity(xf, t, flow.Pair);
+                        vc = both.AsSpan(0, n).ToArray();
+                        vu = both.AsSpan(n).ToArray();
+                        delta = new float[n];
+                        for (int i = 0; i < n; i++) delta[i] = vc[i] - vu[i];
+                    }
+                    pred = Guided(x, vc, vu, t, p);
+                    guidedIndex++;
+                }
+                // History across the end of the guidance interval mixes two different fields: start again there.
+                bool history = previous != null && previousGuided == guided;
+                double sigma(double tt) => FlowEulerSampler.SigmaMin + (1 - FlowEulerSampler.SigmaMin) * tt;
+                double a = 1 - FlowEulerSampler.SigmaMin;
+                var x0 = new double[n];
+                for (int i = 0; i < n; i++) x0[i] = a * x[i] - sigma(t) * pred[i];
+                double lambda = Math.Log((1 - t) / sigma(t));
+                if (method == "euler" || !history || (method == "dpm2m" && tPrev == 0)) {
+                    for (int i = 0; i < n; i++) x[i] -= h * pred[i];
+                } else if (method == "ab2") {
+                    double k = h / (2 * previousH);
+                    for (int i = 0; i < n; i++) x[i] -= h * (pred[i] + k * (pred[i] - previous[i]));
+                } else if (method == "dpm2m") {
+                    double lambdaNext = Math.Log((1 - tPrev) / sigma(tPrev));
+                    double hl = lambdaNext - lambda, r = (lambda - previousLambda) / hl;
+                    double ratio = sigma(tPrev) / sigma(t), alpha = 1 - tPrev, e = Math.Exp(-hl) - 1;
+                    for (int i = 0; i < n; i++) {
+                        double d = (1 + 1 / (2 * r)) * x0[i] - 1 / (2 * r) * previousX0[i];
+                        x[i] = ratio * x[i] - alpha * e * d;
+                    }
+                } else {
+                    throw new ArgumentException(method);
+                }
+                previous = pred;
+                previousX0 = x0;
+                previousH = h;
+                previousLambda = lambda;
+                previousGuided = guided;
+            }
+            return x.Select(v => (float)v).ToArray();
+        }
+    }
+}

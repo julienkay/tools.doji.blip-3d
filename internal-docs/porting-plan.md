@@ -131,6 +131,36 @@ Changes beyond upstream (2026-12-21, typewriter, D3D12):
 - Rejected: the shell on a grid of half the resolution. Remesh 6.8 s to 1.8 s and simplify 9.2 s to 2.0 s, but mesh to surface mean 1.47 to 2.68 and surface to mesh p99 4.7 to 12.6; thin parts get visibly thicker.
 - Rejected: stopping the Telea march at distance 8 (exact for nearer texels). The inpaint stays at 1.45 s, so the far texels are not its cost.
 
+### Where the flow time goes (2026-12-21)
+
+One pass of the flows, batch 2, with a wait after each layer: `BlockQuantMatMul` 51 % (shape flow, Q8_0, 6157 voxels) and 60 % (sparse structure flow, Q4_K); `ScaledDotProductAttention` 34 % and 21 %; norms, projected heads, GELU and slices the rest. A batch of 2 takes twice the time of a batch of 1, so the guided pair already shares nothing more. The GPU is busy 94 to 98 % of each flow.
+
+Probes of the sentis-utils kernels at the flow shapes (untracked benchmarks `TiledBench` and `AttnBench` in `projects/SentisUtils/Assets/Editor/Probe` of sentis-utils):
+
+- The dp4a matmul runs at 15 to 16 TOPS. Without its global loads it reaches 18.5 to 20.8, without the barriers too about the same: the loads cost a quarter, the integer products are near the peak. Rejected, both slower with the same bits: a register prefetch of the next chunk (12.5 to 14.9 TOPS, more registers) and an int-to-float conversion by adding to the bits of 1.5 · 2²³ (the extra integer add competes with dp4a).
+- The integer attention: 30 ms for the self-attention of the shape flow. Without the QK products 21 ms, without the PV products 21 ms, without the global loads 29 ms, without exp 30 ms. The products run at about 24 TOPS; the softmax, rounding, rescale and barriers take the other third.
+- So kernel work can give at most about 10 to 20 % of the flow time.
+
+### Samplers with fewer passes (2026-12-21, probe)
+
+The shape stage on the cached typewriter inputs (`typewriter.flow`, 6157 voxels), the same noise, the steps on the CPU in double. The latent is a poor measure: Euler with 24 and with 48 steps differ by 0.45 (relative RMS), and so does every variant, because the guided flow ends on another valid sample after any small change. The Chamfer distance between the decoded meshes does not separate the variants either (1.7 to 2.3 per mille of the diagonal, 24 against 48 steps 1.75). The surface area does: 24 and 48 steps give the same area, fewer steps give more area, a rougher surface.
+
+| Sampler | Batch rows | Area against 48 steps |
+|---|---|---|
+| Euler 24 (Standard) | 41 | 0.996 |
+| Euler 24, the guidance of the step before on every other guided step | 33 | 1.057 |
+| Euler 16 | 27 | 1.066 |
+| DPM-Solver++(2M) 12 | 21 | 1.039 |
+| Adams-Bashforth 2 12 | 21 | 1.049 |
+| Euler 12 (Fast) | 21 | 1.112 |
+| Euler, AB2 or DPM++(2M) 8 | 14 | 1.115 to 1.120 |
+| DPM++(2M) 20 | 34 | 0.999 |
+| DPM++(2M) 16 | 27 | 1.067 |
+| DPM++(2M) 16, the guidance reused as above | 22 | 1.060 |
+| DPM++(2M) 10 | 17 | 1.142 |
+
+DPM++(2M) restarts at the end of the guidance interval, where the velocity jumps. The area is not monotonic in the steps (DPM++(2M) 12 below 16), so it also varies from sample to sample by a few per cent: one seed does not rank these samplers. What holds: 8 to 10 steps are rough with every sampler, 20 to 24 steps reach the area of 48, and reusing the guidance costs about as much as dropping the same passes. All renders look like valid typewriters; they differ as different seeds do. Not done yet: several seeds and pictures (the area per sample, or a better measure of roughness), the sparse structure and texture stages, and the sampler in `FlowEulerSampler`. The probe is `internal-docs/probes/SamplerProbeTest.cs.txt`: copy it to `Tests/Editor` as a `.cs` file to run it.
+
 The 1024³ stages on the typewriter picture (`RealCascadeTest.Picture_GivesA1024Mesh`), with 29780 voxels at 64³ and 5027 conditioning tokens. One run per stage, 2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1. VRAM is the peak of `nvidia-smi` above idle, one value for both flows and one for both decoders:
 
 | Stage | Time | VRAM |
