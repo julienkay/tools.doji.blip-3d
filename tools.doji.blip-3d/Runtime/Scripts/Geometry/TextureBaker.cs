@@ -24,6 +24,9 @@ namespace Doji.AI.Blip3D {
         private const int ColorFillRadius = 3;
         private const int OtherFillRadius = 1;
 
+        /// <summary>The first search radius for the closest point of the surface, in voxels.</summary>
+        private const float NearLimit = 2f;
+
         /// <summary>Bakes the textures of <paramref name="mesh"/>, both <paramref name="size"/>² texels.</summary>
         /// <param name="mesh">The mesh to texture.</param>
         /// <param name="surface">The decoded mesh, in the box [-0.5, 0.5]³.</param>
@@ -98,7 +101,11 @@ namespace Doji.AI.Blip3D {
                     bool covered = positions[i].w > 0f;
                     Covered[firstRow * Size + i] = covered;
                     if (covered) {
-                        Surface.Closest(positions[i].xyz, 4f, out _, out float3 point);
+                        // Almost every texel is within a few voxels of the surface, and a small limit prunes the search
+                        // early. A point found within the limit is the closest of all, so the result is the same.
+                        if (!Surface.Closest(positions[i].xyz, NearLimit / Resolution, out _, out float3 point)) {
+                            Surface.Closest(positions[i].xyz, 4f, out _, out point);
+                        }
                         Sample((point + 0.5f) * Resolution, out float3 color, out float3 other);
                         Color[firstRow * Size + i] = ToBytes(color);
                         Other[firstRow * Size + i] = ToBytes(other);
