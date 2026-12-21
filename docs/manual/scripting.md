@@ -22,6 +22,6 @@ Pass `ConditionImage` objects instead of the prompt to start from pictures. `Con
 
 Set `StructureReady` and `ShapeReady` to show the object while it is made, and pass an `IProgress<GenerationProgress>` to show the stage and the progress.
 
-`GenerationSettings.Speed = GenerationSpeed.Fast` takes 12 sampling steps in each flow instead of 24. The flows then take about half the time. For pictures, these are the settings of the BLIP-3D paper. For a prompt, upstream has not evaluated them.
+`GenerationSettings.Speed = GenerationSpeed.Fast` takes 12 sampling steps in each flow instead of 24. The flows then take about half the time. The other sampler settings stay the same. For pictures, the structure and shape flows then have the released settings of TRELLIS.2. Upstream has not evaluated 12 steps for a prompt, or for the texture flow with guidance.
 
 Run one generation at a time, and dispose the `TexturedMesh` when you no longer need it.

@@ -49,8 +49,11 @@ namespace Doji.AI.Blip3D {
         public static StageParams FastShape => new(12, 7.5f, 0.5f, (0.6, 1.0), 3f);
         /// <summary>The fast texture stage for text input: <see cref="TextTexture"/> with 12 steps.</summary>
         public static StageParams FastTextTexture => new(12, 3f, 0.7f, (0.9, 1.0), 5f);
-        /// <summary>The fast texture stage for image input (<c>RELEASED_TEX</c>): 12 steps, no guidance.</summary>
-        public static StageParams FastImageTexture => new(12, 1f, 0f, (0.6, 0.9), 3f);
+        /// <summary>
+        /// The fast texture stage for image input: <see cref="ImageTexture"/> with 12 steps. blip3d's own 12 steps
+        /// (<c>RELEASED_TEX</c>) have no guidance, and can lose small colored details of the picture.
+        /// </summary>
+        public static StageParams FastImageTexture => new(12, 2f, 0.7f, (0.9, 1.0), 5f);
 
         /// <summary>TRELLIS's flow_euler grid: <c>linspace(1, 0, steps + 1)</c>, then the time shift, in float64.</summary>
         public double[] Times() {

@@ -120,6 +120,8 @@ The whole pipeline on the typewriter picture at 512³ (`RealImageTest.Pipeline_T
 
 The Mesh step runs on the CPU and varies from run to run.
 
+Fast on 2026-12-21, same test, one run: input 6.3 s, structure 25.9 s, shape 42.5 s, texture 40.8 s, mesh 3.4 s, total 119 s. The texture flow has guidance now (see "The metal robot"), and most mesh steps run beside it.
+
 The steps of the Mesh step on the cached voxels of the typewriter (`RealMeshTest`, Burst with synchronous compilation, 2026-12-21): extract 1.6 s, remesh 7.0 s, simplify 13.1 s, unwrap 7.6 s, bake 6.7 s. `SimplifyBenchmark` times the simplifier alone on the remeshed shell (8.0M faces, 117 steps): 21.1 to 21.6 s before its two shortcuts (see `MeshSimplifier`), 13.1 to 13.7 s after, with the same mesh bit for bit. Rejected: counting sort and compaction with parallel jobs (atomic counts, chunked scans) took 13.8 s against 12.2 s, because one core streams through the arrays faster than eight threads with atomics and scattered writes.
 
 Changes beyond upstream (2026-12-21, typewriter, D3D12):
@@ -160,6 +162,22 @@ The shape stage on the cached typewriter inputs (`typewriter.flow`, 6157 voxels)
 | DPM++(2M) 10 | 17 | 1.142 |
 
 DPM++(2M) restarts at the end of the guidance interval, where the velocity jumps. The area is not monotonic in the steps (DPM++(2M) 12 below 16), so it also varies from sample to sample by a few per cent: one seed does not rank these samplers. What holds: 8 to 10 steps are rough with every sampler, 20 to 24 steps reach the area of 48, and reusing the guidance costs about as much as dropping the same passes. All renders look like valid typewriters; they differ as different seeds do. Not done yet: several seeds and pictures (the area per sample, or a better measure of roughness), the sparse structure and texture stages, and the sampler in `FlowEulerSampler`. The probe is `internal-docs/probes/SamplerProbeTest.cs.txt`: copy it to `Tests/Editor` as a `.cs` file to run it.
+
+### The metal robot (2026-12-21, probe)
+
+With seed 42, a picture of a white robot gave a white shell with the standard speed and bare metal with the fast one. The noise decides this, not the preset. The share of metal below is the voxels with metallic above 0.5, seen from the front and the back:
+
+| Shape and texture noise | Standard shape | Fast shape |
+|---|---|---|
+| Pipeline seed 42 | 28 % | 98 % |
+| Pipeline seeds 1, 2, 3, 4 | 31, 97, 25, 43 % | 33, 50, 24, 39 % |
+| Seed 42, other texture noise (1, 2, 3) | 100, 40, 28 % | 98, 50 % and not run |
+
+Texture stage: `ImageTexture` with 12 steps. On the standard shape of seed 42 it agrees with the 24 steps to one percentage point for each of the four noises, and 24 steps give metal with noise 1, too. The two speeds find different numbers of voxels for one seed (4751 and 4773), so they draw different texture noise.
+
+Without guidance, the blue rings of the eyes are gone for some noises where guidance keeps them. The number of steps makes no such difference. `FastImageTexture` was blip3d's `RELEASED_TEX`, which has no guidance. It is now `ImageTexture` with 12 steps, 17 passes instead of 12.
+
+One seed does not give the same object twice: the commit bcae0ce, run again, gave other materials than its file from the day before (brightness 208 against 159 at the same points, metallic 158 against 191). So compare presets over several seeds, never on one pair of files. The textures of the GLB files match the decoded voxels in brightness, metallic and roughness, in projects with linear and with gamma color space. The probe is `internal-docs/probes/TexturePresetProbeTest.cs.txt`.
 
 The 1024³ stages on the typewriter picture (`RealCascadeTest.Picture_GivesA1024Mesh`), with 29780 voxels at 64³ and 5027 conditioning tokens. One run per stage, 2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1. VRAM is the peak of `nvidia-smi` above idle, one value for both flows and one for both decoders:
 

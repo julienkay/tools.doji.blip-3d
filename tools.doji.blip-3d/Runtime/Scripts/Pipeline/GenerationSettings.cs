@@ -13,9 +13,9 @@ namespace Doji.AI.Blip3D {
         /// <summary>24 steps in each flow, blip3d's current presets.</summary>
         Standard,
         /// <summary>
-        /// 12 steps in each flow, so the flows take about half the time. For pictures these are the presets of the
-        /// BLIP-3D paper, which also skip guidance in the texture flow. For a prompt they are the standard presets with
-        /// fewer steps, which upstream has not evaluated.
+        /// 12 steps in each flow, so the flows take about half the time. The other sampler settings are those of
+        /// <see cref="Standard"/>. For pictures, the structure and shape flows then have the released settings of
+        /// TRELLIS.2. Upstream has not evaluated 12 steps for a prompt, or for the texture flow with guidance.
         /// </summary>
         Fast,
     }

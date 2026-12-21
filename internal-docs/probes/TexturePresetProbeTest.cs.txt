@@ -1,0 +1,183 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using NUnit.Framework;
+using Unity.InferenceEngine;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace Doji.AI.Blip3D.Tests {
+
+    /// <summary>
+    /// PROBE: which part of the fast preset changes the materials of a picture. Every stage is kept in .cache/presets, so a
+    /// run that stops continues where it was.
+    /// PRESET_PICTURE: the picture. PRESET_MODELS: the folder with the GGUF files. PRESET_VARIANTS: "shape/texture/seed,...",
+    /// where shape is standard, fast or mixed with -seed, and seed 0 is the noise that the pipeline draws with the seed of the shape (42 by default).
+    /// </summary>
+    public class TexturePresetProbeTest {
+
+        private static string Env(string name) => Environment.GetEnvironmentVariable(name);
+        private static string Picture => Env("PRESET_PICTURE");
+        private static string Name => Path.GetFileNameWithoutExtension(Picture);
+        private static string Dir => Directory.CreateDirectory(Path.Combine(CacheFiles.Root, "presets", Name)).FullName;
+        private static string Model(string file) => Path.Combine(Env("PRESET_MODELS"), file);
+
+        private static readonly Dictionary<string, StageParams> Presets = new() {
+            ["standard"] = StageParams.ImageTexture,
+            ["standard12"] = new StageParams(12, 2f, 0.7f, (0.9, 1.0), 5f),
+            ["unguided24"] = new StageParams(24, 1f, 0f, (0.9, 1.0), 5f),
+            ["unguided12"] = new StageParams(12, 1f, 0f, (0.9, 1.0), 5f),
+            ["fast"] = new StageParams(12, 1f, 0f, (0.6, 0.9), 3f), // blip3d's RELEASED_TEX
+            ["fast24"] = new StageParams(24, 1f, 0f, (0.6, 0.9), 3f),
+            ["fastguided"] = new StageParams(12, 2f, 0.7f, (0.9, 1.0), 3f),
+        };
+
+        private static ConditionImage Load() {
+            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try {
+                Assert.That(texture.LoadImage(File.ReadAllBytes(Picture)));
+                return ConditionImage.FromTexture(texture);
+            } finally {
+                UnityEngine.Object.DestroyImmediate(texture);
+            }
+        }
+
+        private static IEnumerator Wait(Task task) {
+            while (!task.IsCompleted) {
+                yield return null;
+            }
+            task.GetAwaiter().GetResult();
+        }
+
+        [Explicit("Probe: the whole pipeline.")]
+        [UnityTest, Timeout(3600000)]
+        public IEnumerator Pipeline_WritesAGlb([Values] GenerationSpeed speed) {
+            yield return Wait(Generate(speed));
+        }
+
+        private static async Task Generate(GenerationSpeed speed) {
+            var pipeline = new Blip3DPipeline(Env("PRESET_MODELS")) { StructureReady = v => Debug.Log($"PRESET {speed}: {v.Count} voxels") };
+            using var mesh = await pipeline.GenerateAsync(new[] { Load() }, new GenerationSettings { Seed = 42, Speed = speed });
+            string path = Path.Combine(Dir, $"head_{speed}.glb");
+            Assert.That(await GlbExport.SaveAsync(path, mesh));
+            Debug.Log($"PRESET wrote {path}");
+        }
+
+        [Explicit("Probe: samples the texture stage many times.")]
+        [UnityTest, Timeout(7200000)]
+        public IEnumerator Texture_OfEachPreset() {
+            yield return Wait(Compare());
+        }
+
+        private static float[] Gaussian(System.Random random, int count) {
+            var values = new float[count];
+            for (int i = 0; i < count; i++) {
+                double u = 1.0 - random.NextDouble(), v = random.NextDouble();
+                values[i] = (float)(Math.Sqrt(-2.0 * Math.Log(u)) * Math.Cos(2.0 * Math.PI * v));
+            }
+            return values;
+        }
+
+        private static void Save<T>(string file, T[] values) where T : struct =>
+            File.WriteAllBytes(Path.Combine(Dir, file), MemoryMarshal.AsBytes(new ReadOnlySpan<T>(values)).ToArray());
+
+        private static T[] Read<T>(string file) where T : struct =>
+            MemoryMarshal.Cast<byte, T>(File.ReadAllBytes(Path.Combine(Dir, file))).ToArray();
+
+        private static bool Has(string file) => File.Exists(Path.Combine(Dir, file));
+
+        private static async Task<float[]> Download(Tensor<float> tensor) {
+            using var copy = await tensor.ReadbackAndCloneAsync();
+            return copy.DownloadToArray();
+        }
+
+        private static async Task Compare() {
+            var variants = Env("PRESET_VARIANTS").Split(',').Select(v => v.Split('/')).ToArray();
+            ConditionRecord record;
+            using (var encoder = new ConditionEncoder(QwenEncoder.FromGguf(Model(QwenEncoder.DefaultFile)),
+                QwenVisionEncoder.FromGguf(Model(QwenVisionEncoder.DefaultFile)), DinoEncoder.FromGguf(Model("dinov3_vitl16_q8_0.gguf")))) {
+                record = await encoder.EncodeImagesAsync(new[] { Load() });
+            }
+            try {
+                foreach (var group in variants.GroupBy(v => v[0])) {
+                    await CompareOnShape(record, group.Key, group.ToArray());
+                }
+            } finally {
+                record.Qwen.Dispose();
+                record.Dino.Dispose();
+            }
+        }
+
+        private static async Task CompareOnShape(ConditionRecord record, string kind, string[][] variants) {
+            // "standard", "fast" or "mixed" (the standard structure with the fast shape flow), then the seed of the pipeline.
+            string[] parts = kind.Split('-');
+            bool fastStructure = parts[0] == "fast", fastShape = parts[0] != "standard";
+            var random = new System.Random(parts.Length > 1 ? int.Parse(parts[1]) : 42);
+            // The noise of the stages in the order of the pipeline, also when the stages are cached.
+            float[] structureNoise = Gaussian(random, 8 * 16 * 16 * 16);
+            if (!Has(kind + ".occupied")) {
+                Tensor<float> latent;
+                using (var tower = Tower.FromGguf(Model("blip3d_ss_q4_k.gguf")))
+                using (var noise = new Tensor<float>(new TensorShape(1, 8, 16, 16, 16), structureNoise)) {
+                    latent = await tower.SampleSparseStructureAsync(record, noise, fastStructure ? StageParams.FastImageSparseStructure : StageParams.ImageSparseStructure);
+                }
+                using (latent)
+                using (var decoder = SparseStructureDecoder.FromGguf(Model("trellis_ss_dec_f16.gguf"))) {
+                    var grid = await decoder.DecodeAsync(latent);
+                    int r = grid.Resolution;
+                    var bytes = new byte[r * r * r];
+                    foreach (var c in grid.Cells) bytes[(c.x * r + c.y) * r + c.z] = 1;
+                    Save(kind + ".occupied", bytes);
+                }
+            }
+            byte[] cells = Read<byte>(kind + ".occupied");
+            var voxels = new VoxelGrid((int)Math.Round(Math.Pow(cells.Length, 1 / 3.0)), cells.Select(c => c != 0).ToArray());
+            Debug.Log($"PRESET shape {kind}: {voxels.Count} voxels");
+            float[] shapeNoise = Gaussian(random, voxels.Count * 32);
+            if (!Has(kind + ".shape")) {
+                using var tower = Tower.FromGguf(Model("blip3d_shape_q8_0.gguf"));
+                using var noise = new Tensor<float>(new TensorShape(1, voxels.Count, 32), shapeNoise);
+                using var latent = await tower.SampleShapeAsync(record, voxels, noise, fastShape ? StageParams.FastShape : StageParams.Shape);
+                Save(kind + ".shape", await Download(latent));
+            }
+            using var shapeLatent = new Tensor<float>(new TensorShape(1, voxels.Count, 32), Read<float>(kind + ".shape"));
+            int channels;
+            using (var tower = Tower.FromGguf(Model("blip3d_tex_q4_k.gguf"))) {
+                channels = tower.Config.OutChannels;
+                float[] pipelineNoise = Gaussian(random, voxels.Count * channels);
+                foreach (var v in variants) {
+                    string file = $"{kind}_{v[1]}_{v[2]}.latent";
+                    if (Has(file)) continue;
+                    int seed = int.Parse(v[2]);
+                    using var noise = new Tensor<float>(new TensorShape(1, voxels.Count, channels),
+                        seed == 0 ? pipelineNoise : Gaussian(new System.Random(1000 + seed), voxels.Count * channels));
+                    using var latent = await tower.SampleTextureAsync(record, voxels, shapeLatent, noise, Presets[v[1]]);
+                    Save(file, await Download(latent));
+                    Debug.Log($"PRESET sampled {file}");
+                }
+            }
+            if (variants.All(v => Has($"{kind}_{v[1]}_{v[2]}.pbr"))) return;
+            ShapeVoxels shape;
+            using (var decoder = ShapeDecoder.FromGguf(Model("trellis2_shape_dec_q8_0.gguf"))) {
+                shape = await decoder.DecodeAsync(shapeLatent, voxels);
+            }
+            Save(kind + ".coords", shape.Coords);
+            using var textures = TextureDecoder.FromGguf(Model("trellis2_tex_dec_q8_0.gguf"));
+            foreach (var v in variants) {
+                string stem = $"{kind}_{v[1]}_{v[2]}";
+                if (Has(stem + ".pbr")) continue;
+                using var latent = new Tensor<float>(new TensorShape(1, voxels.Count, channels), Read<float>(stem + ".latent"));
+                var texture = await textures.DecodeAsync(latent, voxels, shape);
+                Assert.That(texture.Channels, Is.EqualTo(6));
+                Assert.That(texture.Coords.AsSpan().SequenceEqual(shape.Coords));
+                // Red, green, blue, metallic, roughness, alpha.
+                Save(stem + ".pbr", texture.Features.Select(f => (byte)Math.Round(255 * Mathf.Clamp01(f))).ToArray());
+                Debug.Log($"PRESET decoded {stem}");
+            }
+        }
+    }
+}
