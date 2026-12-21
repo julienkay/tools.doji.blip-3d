@@ -27,11 +27,11 @@ namespace Doji.AI.Blip3D.Tests {
 
         private const int TargetFaces = 200_000;
 
-        /// <summary>The hash of the simplified shell with the cost of every edge computed in every step.</summary>
-        private const ulong ExpectedHash = 0x50456426759AC802;
+        /// <summary>The hash of the simplified shell, the same as with the cost of every edge computed in every step.</summary>
+        private const ulong ExpectedHash = 0x869D85E76842A9FB;
 
-        private static string ShellPath => Path.Combine(CacheFiles.Root, "real", "shell_typewriter.bin");
-        private static string SimplifiedPath => Path.Combine(CacheFiles.Root, "real", "simplified_typewriter.bin");
+        private static string ShellPath => Path.Combine(CacheFiles.Root, "real", "outer_shell_typewriter.bin");
+        private static string SimplifiedPath => Path.Combine(CacheFiles.Root, "real", "outer_simplified_typewriter.bin");
 
         [UnityTest, Timeout(1800000)]
         public IEnumerator Simplify_GivesTheSameMesh() {
@@ -99,6 +99,46 @@ namespace Doji.AI.Blip3D.Tests {
                     faces.Dispose();
                 }
                 yield return null;
+            }
+        }
+
+        /// <summary>Times the bake on the unwrapped simplified shell, with the cached voxels of <see cref="RealImageTest"/>.</summary>
+        [UnityTest, Timeout(1800000)]
+        public IEnumerator Bake_EachPart() {
+            string voxels = RealMeshTest.Stem(RealImageTest.Picture) + ".voxels";
+            if (!File.Exists(SimplifiedPath) || !File.Exists(voxels)) {
+                Assert.Ignore("Run RealImageTest and Simplify_GivesTheSameMesh first.");
+            }
+            var (shape, texture) = VoxelCache.Load(voxels);
+            var (vertices, faces) = Load(SimplifiedPath);
+            var shell = new TriangleMesh(Allocator.Persistent);
+            using var steps = new TexturedMesh.Steps();
+            try {
+                shell.Vertices.AddRange(vertices);
+                shell.Faces.AddRange(faces);
+                steps.ExtractAsync(shape, JobWait.Blocking).GetAwaiter().GetResult();
+                steps.Shell = shell;
+                steps.UnwrapAsync(JobWait.Blocking).GetAwaiter().GetResult();
+                int reps = int.Parse(Environment.GetEnvironmentVariable("BLIP_REPS") ?? "3");
+                for (int rep = 0; rep < reps; rep++) {
+                    var watch = Stopwatch.StartNew();
+                    var textured = SyncTask.Run(steps.BakeAsync(texture, 2048, JobWait.Blocking));
+                    long ms = watch.ElapsedMilliseconds;
+                    ulong hash = 14695981039346656037UL;
+                    foreach (var c in textured.BaseColor.GetPixelData<UnityEngine.Color32>(0)) {
+                        hash = (hash ^ (uint)(c.r | c.g << 8 | c.b << 16 | c.a << 24)) * 1099511628211UL;
+                    }
+                    foreach (var c in textured.MetallicRoughness.GetPixelData<UnityEngine.Color32>(0)) {
+                        hash = (hash ^ (uint)(c.r | c.g << 8 | c.b << 16 | c.a << 24)) * 1099511628211UL;
+                    }
+                    Debug.Log($"BENCH bake run {rep}: {ms} ms, hash {hash:X16}");
+                    textured.Dispose();
+                    yield return null;
+                }
+            } finally {
+                shell.Dispose();
+                vertices.Dispose();
+                faces.Dispose();
             }
         }
 

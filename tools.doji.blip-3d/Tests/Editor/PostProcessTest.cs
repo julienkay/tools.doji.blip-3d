@@ -201,6 +201,33 @@ namespace Doji.AI.Blip3D.Tests {
             Assert.That(actual, Is.EqualTo(expected));
         }
 
+        /// <summary>A cube with a smaller cube inside that faces inward, and a separate cube beside them.</summary>
+        [Test]
+        public void InnerShellRemoval_KeepsTheOutwardParts() {
+            using var mesh = Cube(2f);
+            void Append(TriangleMesh part, float3 offset, bool inward) {
+                int first = mesh.Vertices.Length;
+                foreach (float3 v in part.Vertices) {
+                    mesh.Vertices.Add(v + offset);
+                }
+                foreach (int3 t in part.Faces) {
+                    mesh.Faces.Add(first + (inward ? t.xzy : t));
+                }
+            }
+            using (var inner = Cube(1f)) {
+                Append(inner, 0f, inward: true);
+            }
+            using (var beside = Cube(1f)) {
+                Append(beside, new float3(3f, 0f, 0f), inward: false);
+            }
+            int removed = SyncTask.Run(InnerShellRemoval.RunAsync(mesh, JobWait.Blocking));
+            Assert.That(removed, Is.EqualTo(12));
+            Assert.That(mesh.Vertices.Length, Is.EqualTo(16));
+            Assert.That(mesh.Faces.Length, Is.EqualTo(24));
+            Assert.That(mesh.Vertices[8], Is.EqualTo(new float3(2.5f, -0.5f, -0.5f)));
+            Assert.That(mesh.Faces.AsArray().ToArray().Max(t => math.cmax(t)), Is.EqualTo(15));
+        }
+
         private static TriangleMesh Remesh(TriangleMesh mesh) {
             using var bvh = SyncTask.Run(TriangleBvh.BuildAsync(mesh, Allocator.TempJob, JobWait.Blocking));
             return SyncTask.Run(NarrowBandRemesher.RunAsync(bvh, Resolution, (Resolution + 3) / (double)Resolution, 1, Allocator.TempJob, JobWait.Blocking));

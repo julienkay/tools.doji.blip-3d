@@ -47,7 +47,7 @@ namespace Doji.AI.Blip3D {
         /// </summary>
         /// <remarks>
         /// The steps are those of TRELLIS.2's <c>to_glb</c> with remeshing: fill small holes, wrap the mesh in a closed
-        /// shell, simplify it, unwrap it and bake the voxels into textures. The work runs in jobs, and frames go on
+        /// shell, remove the parts of the shell inside the object, simplify it, unwrap it and bake the voxels into textures. The work runs in jobs, and frames go on
         /// while they run.
         /// </remarks>
         /// <param name="shape">The voxels of the shape.</param>
@@ -151,6 +151,9 @@ namespace Doji.AI.Blip3D {
                 const double band = 1;
                 Shell = Own(await NarrowBandRemesher.RunAsync(_bvh, resolution, (resolution + 3 * band) / resolution, band,
                     Allocator.Persistent, wait));
+                // TRELLIS.2 keeps the parts of the shell inside the object. Without them, the faces and the texture go
+                // to the surface that can be seen.
+                await InnerShellRemoval.RunAsync(Shell, wait);
             }
 
             public Task<int> SimplifyAsync(int targetFaces, JobWait wait) => MeshSimplifier.RunAsync(Shell, targetFaces, wait);
