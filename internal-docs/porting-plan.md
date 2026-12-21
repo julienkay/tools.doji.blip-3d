@@ -122,6 +122,15 @@ The Mesh step runs on the CPU and varies from run to run.
 
 The steps of the Mesh step on the cached voxels of the typewriter (`RealMeshTest`, Burst with synchronous compilation, 2026-12-21): extract 1.6 s, remesh 7.0 s, simplify 13.1 s, unwrap 7.6 s, bake 6.7 s. `SimplifyBenchmark` times the simplifier alone on the remeshed shell (8.0M faces, 117 steps): 21.1 to 21.6 s before its two shortcuts (see `MeshSimplifier`), 13.1 to 13.7 s after, with the same mesh bit for bit. Rejected: counting sort and compaction with parallel jobs (atomic counts, chunked scans) took 13.8 s against 12.2 s, because one core streams through the arrays faster than eight threads with atomics and scattered writes.
 
+Changes beyond upstream (2026-12-21, typewriter, D3D12):
+
+- Extract, remesh, simplify and unwrap run while the texture flow runs on the GPU; only the bake waits for the texture. Texture and Mesh stages: 99.0 s before, 72.9 s after (texture flow +5.8 s, Mesh 39.0 s to 7.1 s). The geometry steps are now hidden behind the texture flow in Standard, Fast and High, so making them faster no longer shortens a generation from the pipeline.
+- `InnerShellRemoval` drops the inward-facing parts of the shell (output change): 8.0M to 6.1M faces, simplify 13.1 s to 9.2 s. Against 2M points on the full-detail surface (`mesh_quality` script: Chamfer both ways in per mille of the diagonal), mesh to surface mean 1.494 before, 1.472 after; surface to mesh p99 3.38 before, 4.60 after, from internal walls of the decoded mesh that only the inner shells covered. Renders are the same.
+- The bake searches with a limit of 2 voxels first: bands 4.2 s to 1.2 s, the same bits.
+- xatlas already unwraps the 1763 clusters side by side. The long pole is the largest cluster (36,832 faces, one chart): 2.8 s alone.
+- Rejected: the shell on a grid of half the resolution. Remesh 6.8 s to 1.8 s and simplify 9.2 s to 2.0 s, but mesh to surface mean 1.47 to 2.68 and surface to mesh p99 4.7 to 12.6; thin parts get visibly thicker.
+- Rejected: stopping the Telea march at distance 8 (exact for nearer texels). The inpaint stays at 1.45 s, so the far texels are not its cost.
+
 The 1024³ stages on the typewriter picture (`RealCascadeTest.Picture_GivesA1024Mesh`), with 29780 voxels at 64³ and 5027 conditioning tokens. One run per stage, 2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1. VRAM is the peak of `nvidia-smi` above idle, one value for both flows and one for both decoders:
 
 | Stage | Time | VRAM |
