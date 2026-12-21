@@ -28,6 +28,9 @@ namespace Doji.AI.Blip3D {
         public NativeList<int> FaceCounts;
 
         private NativeList<int> _edgeOffsets;
+
+        /// <summary>The start of the edges of each vertex in <see cref="Edges"/>, then their total.</summary>
+        public readonly NativeList<int> EdgeOffsets => _edgeOffsets;
         private NativeList<int2> _neighbors;
 
         public MeshEdges(Allocator allocator) {

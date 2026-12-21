@@ -14,6 +14,11 @@ namespace Doji.AI.Blip3D {
     /// thin triangles. An edge collapses if its cost is below a threshold and the lowest of all edges around the faces
     /// it touches. So the collapses of a step never touch the same face and run in parallel. The threshold starts at
     /// 1e-8 and grows tenfold after each step that removed less than 1 % of the faces.
+    ///
+    /// Two shortcuts give the costs of CuMesh, bit for bit, with less work. An edge whose quadric and length terms are
+    /// already above the threshold cannot collapse, and its cost stays above that of any edge that can, so the fold
+    /// and thin-triangle checks are skipped for it. And an edge keeps the cost of the previous step when no face
+    /// around its two vertices changed: each collapse marks the vertices of the faces around both of its ends.
     /// </remarks>
     internal static class MeshSimplifier {
 
@@ -26,45 +31,78 @@ namespace Doji.AI.Blip3D {
         public static async Task<int> RunAsync(TriangleMesh mesh, int targetFaces, JobWait wait) {
             using var topology = new MeshEdges(Allocator.Persistent);
             using var boundary = new NativeList<bool>(Allocator.Persistent);
-            using var quadrics = new NativeList<Quadric>(Allocator.Persistent);
-            using var costs = new NativeList<float>(Allocator.Persistent);
             using var lowest = new NativeList<ulong>(Allocator.Persistent);
             using var vertexMap = new NativeList<int>(Allocator.Persistent);
             using var removed = new NativeList<bool>(Allocator.Persistent);
+            // Per vertex: touched by a collapse of this step; then, in the new numbering, touched in the last step and
+            // the index of the vertex before the compaction.
+            using var marked = new NativeList<bool>(Allocator.Persistent);
+            using var dirty = new NativeList<bool>(Allocator.Persistent);
+            using var oldIndex = new NativeList<int>(Allocator.Persistent);
+            using var previousEdgeOffsets = new NativeList<int>(Allocator.Persistent);
+            // This step's and the previous step's values, swapped after each step.
+            using var quadricsA = new NativeList<Quadric>(Allocator.Persistent);
+            using var quadricsB = new NativeList<Quadric>(Allocator.Persistent);
+            using var costsA = new NativeList<float>(Allocator.Persistent);
+            using var costsB = new NativeList<float>(Allocator.Persistent);
+            using var exactA = new NativeList<bool>(Allocator.Persistent);
+            using var exactB = new NativeList<bool>(Allocator.Persistent);
+            var quadrics = (quadricsA, quadricsB);
+            var costs = (costsA, costsB);
+            var exact = (exactA, exactB);
             double threshold = FirstThreshold;
             int steps = 0, faces = mesh.Faces.Length;
             // The last thresholds are far above any cost, so a mesh that stops shrinking there cannot shrink further.
             while (faces > targetFaces && threshold < 1e30) {
                 int vertices = mesh.Vertices.Length;
+                bool reuse = steps > 0;
                 wait.ThrowIfCancelled();
                 await topology.BuildAsync(mesh, wait);
                 int edges = topology.Edges.Length;
                 boundary.ResizeUninitialized(vertices);
-                quadrics.ResizeUninitialized(vertices);
-                costs.ResizeUninitialized(edges);
+                quadrics.Item1.ResizeUninitialized(vertices);
+                costs.Item1.ResizeUninitialized(edges);
+                exact.Item1.ResizeUninitialized(edges);
                 lowest.ResizeUninitialized(vertices);
                 vertexMap.ResizeUninitialized(vertices);
                 removed.ResizeUninitialized(faces);
+                marked.ResizeUninitialized(vertices);
+                if (!reuse) {
+                    dirty.ResizeUninitialized(vertices);
+                    oldIndex.ResizeUninitialized(vertices);
+                }
                 await wait.For(new Prepare {
                     Edges = topology.Edges.AsArray(), FaceCounts = topology.FaceCounts.AsArray(), Boundary = boundary.AsArray(),
-                    Lowest = lowest.AsArray(), VertexMap = vertexMap.AsArray(), Removed = removed.AsArray()
+                    Lowest = lowest.AsArray(), VertexMap = vertexMap.AsArray(), Removed = removed.AsArray(), Marked = marked.AsArray()
                 }.Schedule());
                 await wait.For(new SumPlanes {
                     Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Offsets = topology.FaceOffsets.AsArray(),
-                    VertexFaces = topology.VertexFaces.AsArray(), Quadrics = quadrics.AsArray()
+                    VertexFaces = topology.VertexFaces.AsArray(), Quadrics = quadrics.Item1.AsArray(),
+                    Reuse = reuse, Dirty = dirty.AsArray(), OldIndex = oldIndex.AsArray(), PreviousQuadrics = quadrics.Item2.AsArray()
                 }.Schedule(vertices, 1024));
                 await wait.For(new MeasureEdges {
                     Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Offsets = topology.FaceOffsets.AsArray(),
                     VertexFaces = topology.VertexFaces.AsArray(), Edges = topology.Edges.AsArray(), Boundary = boundary.AsArray(),
-                    Quadrics = quadrics.AsArray(), Costs = costs.AsArray(), Lowest = lowest.AsArray()
+                    Quadrics = quadrics.Item1.AsArray(), Costs = costs.Item1.AsArray(), Exact = exact.Item1.AsArray(),
+                    Lowest = lowest.AsArray(), Threshold = (float)threshold,
+                    Reuse = reuse, Dirty = dirty.AsArray(), OldIndex = oldIndex.AsArray(), EdgeOffsets = topology.EdgeOffsets.AsArray(),
+                    PreviousEdgeOffsets = previousEdgeOffsets.AsArray(), PreviousCosts = costs.Item2.AsArray(),
+                    PreviousExact = exact.Item2.AsArray()
                 }.Schedule(edges, 512));
                 await wait.For(new Collapse {
                     Vertices = mesh.Vertices.AsArray(), Faces = mesh.Faces.AsArray(), Offsets = topology.FaceOffsets.AsArray(),
                     VertexFaces = topology.VertexFaces.AsArray(), Edges = topology.Edges.AsArray(), Boundary = boundary.AsArray(),
-                    Costs = costs.AsArray(), Lowest = lowest.AsArray(), Threshold = (float)threshold,
-                    VertexMap = vertexMap.AsArray(), Removed = removed.AsArray()
+                    Costs = costs.Item1.AsArray(), Lowest = lowest.AsArray(), Threshold = (float)threshold,
+                    VertexMap = vertexMap.AsArray(), Removed = removed.AsArray(), Marked = marked.AsArray()
                 }.Schedule(edges, 1024));
-                await wait.For(new Compact { Mesh = mesh, VertexMap = vertexMap.AsArray(), Removed = removed.AsArray() }.Schedule());
+                previousEdgeOffsets.CopyFrom(topology.EdgeOffsets.AsArray());
+                await wait.For(new Compact {
+                    Mesh = mesh, VertexMap = vertexMap.AsArray(), Removed = removed.AsArray(), Marked = marked.AsArray(),
+                    Dirty = dirty.AsArray(), OldIndex = oldIndex.AsArray()
+                }.Schedule());
+                quadrics = (quadrics.Item2, quadrics.Item1);
+                costs = (costs.Item2, costs.Item1);
+                exact = (exact.Item2, exact.Item1);
                 steps++;
                 int left = mesh.Faces.Length;
                 if (left > targetFaces && (faces - left) / (double)faces < 1e-2) {
@@ -117,9 +155,11 @@ namespace Doji.AI.Blip3D {
             public NativeArray<ulong> Lowest;
             public NativeArray<int> VertexMap;
             public NativeArray<bool> Removed;
+            public NativeArray<bool> Marked;
 
             public void Execute() {
                 for (int v = 0; v < Boundary.Length; v++) {
+                    Marked[v] = false;
                     Boundary[v] = false;
                     Lowest[v] = ulong.MaxValue;
                     VertexMap[v] = 0;
@@ -144,7 +184,17 @@ namespace Doji.AI.Blip3D {
             [ReadOnly] public NativeArray<int> VertexFaces;
             [WriteOnly] public NativeArray<Quadric> Quadrics;
 
+            /// <summary>Whether a vertex that no collapse touched takes its quadric of the previous step.</summary>
+            public bool Reuse;
+            [ReadOnly] public NativeArray<bool> Dirty;
+            [ReadOnly] public NativeArray<int> OldIndex;
+            [ReadOnly] public NativeArray<Quadric> PreviousQuadrics;
+
             public void Execute(int v) {
+                if (Reuse && !Dirty[v]) {
+                    Quadrics[v] = PreviousQuadrics[OldIndex[v]];
+                    return;
+                }
                 var sum = new Quadric();
                 for (int i = Offsets[v]; i < Offsets[v + 1]; i++) {
                     int3 t = Faces[VertexFaces[i]];
@@ -168,22 +218,56 @@ namespace Doji.AI.Blip3D {
             [ReadOnly] public NativeArray<bool> Boundary;
             [ReadOnly] public NativeArray<Quadric> Quadrics;
             [WriteOnly] public NativeArray<float> Costs;
+
+            /// <summary>Whether the cost is the full one. Otherwise it is a lower bound above the threshold.</summary>
+            [WriteOnly] public NativeArray<bool> Exact;
             [NativeDisableParallelForRestriction] public NativeArray<ulong> Lowest;
+            public float Threshold;
+
+            /// <summary>Whether an edge between two vertices that no collapse touched takes its cost of the previous step.</summary>
+            public bool Reuse;
+            [ReadOnly] public NativeArray<bool> Dirty;
+            [ReadOnly] public NativeArray<int> OldIndex;
+            [ReadOnly] public NativeArray<int> EdgeOffsets;
+            [ReadOnly] public NativeArray<int> PreviousEdgeOffsets;
+            [ReadOnly] public NativeArray<float> PreviousCosts;
+            [ReadOnly] public NativeArray<bool> PreviousExact;
 
             public void Execute(int e) {
                 int2 edge = Edges[e];
-                float cost = Cost(edge);
+                float cost;
+                bool exact;
+                if (!(Reuse && !Dirty[edge.x] && !Dirty[edge.y] && Previous(e, edge.x, out cost, out exact))) {
+                    cost = Cost(edge, out exact);
+                }
                 Costs[e] = cost;
+                Exact[e] = exact;
                 ulong packed = Pack(e, cost);
                 Lower(edge.x, packed);
                 Lower(edge.y, packed);
             }
 
-            private float Cost(int2 edge) {
+            /// <summary>
+            /// The cost of the same edge in the previous step, if it holds at this threshold. The faces around both
+            /// vertices did not change, and the compaction kept their order, so the edges of a vertex keep their order too.
+            /// </summary>
+            private bool Previous(int e, int x, out float cost, out bool exact) {
+                int old = PreviousEdgeOffsets[OldIndex[x]] + e - EdgeOffsets[x];
+                cost = PreviousCosts[old];
+                exact = PreviousExact[old];
+                return exact || cost > Threshold;
+            }
+
+            private float Cost(int2 edge, out bool exact) {
                 float3 a = Vertices[edge.x], b = Vertices[edge.y];
                 float3 target = Target(a, b, Boundary[edge.x], Boundary[edge.y]);
                 float lengthSq = math.lengthsq(b - a);
                 float cost = Quadric.Evaluate(Quadrics[edge.x], Quadrics[edge.y], target) + EdgeLengthWeight * lengthSq;
+                // The other terms only add, so the edge cannot collapse, and it stays above every edge that can.
+                exact = !(cost > Threshold);
+                if (!exact) {
+                    return cost;
+                }
                 float skinny = 0f;
                 int count = 0;
                 if (!Check(edge.x, edge.y, target, ref skinny, ref count) || !Check(edge.y, edge.x, target, ref skinny, ref count)) {
@@ -251,6 +335,9 @@ namespace Doji.AI.Blip3D {
             [NativeDisableParallelForRestriction, WriteOnly] public NativeArray<int> VertexMap;
             [NativeDisableParallelForRestriction, WriteOnly] public NativeArray<bool> Removed;
 
+            /// <summary>Set for each vertex of a face around a collapsed edge: its costs change.</summary>
+            [NativeDisableParallelForRestriction, WriteOnly] public NativeArray<bool> Marked;
+
             public void Execute(int e) {
                 if (Costs[e] > Threshold) {
                     return;
@@ -262,14 +349,24 @@ namespace Doji.AI.Blip3D {
                 }
                 Vertices[edge.x] = Target(Vertices[edge.x], Vertices[edge.y], Boundary[edge.x], Boundary[edge.y]);
                 VertexMap[edge.y] = 1;
+                for (int i = Offsets[edge.x]; i < Offsets[edge.x + 1]; i++) {
+                    Mark(Faces[VertexFaces[i]]);
+                }
                 for (int i = Offsets[edge.y]; i < Offsets[edge.y + 1]; i++) {
                     int f = VertexFaces[i];
                     int3 t = Faces[f];
+                    Mark(t);
                     if (math.any(t == edge.x)) {
                         Removed[f] = true;
                     }
                     Faces[f] = math.select(t, edge.x, t == edge.y);
                 }
+            }
+
+            private void Mark(int3 t) {
+                Marked[t.x] = true;
+                Marked[t.y] = true;
+                Marked[t.z] = true;
             }
 
             private bool IsLowest(int vertex, ulong packed) {
@@ -290,6 +387,9 @@ namespace Doji.AI.Blip3D {
             public TriangleMesh Mesh;
             public NativeArray<int> VertexMap;
             [ReadOnly] public NativeArray<bool> Removed;
+            [ReadOnly] public NativeArray<bool> Marked;
+            [WriteOnly] public NativeArray<bool> Dirty;
+            [WriteOnly] public NativeArray<int> OldIndex;
 
             public void Execute() {
                 int vertices = 0, faces = 0;
@@ -297,6 +397,8 @@ namespace Doji.AI.Blip3D {
                     bool gone = VertexMap[v] != 0;
                     VertexMap[v] = vertices;
                     if (!gone) {
+                        Dirty[vertices] = Marked[v];
+                        OldIndex[vertices] = v;
                         Mesh.Vertices[vertices++] = Mesh.Vertices[v];
                     }
                 }

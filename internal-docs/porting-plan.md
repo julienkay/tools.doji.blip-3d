@@ -120,6 +120,8 @@ The whole pipeline on the typewriter picture at 512³ (`RealImageTest.Pipeline_T
 
 The Mesh step runs on the CPU and varies from run to run.
 
+The steps of the Mesh step on the cached voxels of the typewriter (`RealMeshTest`, Burst with synchronous compilation, 2026-12-21): extract 1.6 s, remesh 7.0 s, simplify 13.1 s, unwrap 7.6 s, bake 6.7 s. `SimplifyBenchmark` times the simplifier alone on the remeshed shell (8.0M faces, 117 steps): 21.1 to 21.6 s before its two shortcuts (see `MeshSimplifier`), 13.1 to 13.7 s after, with the same mesh bit for bit. Rejected: counting sort and compaction with parallel jobs (atomic counts, chunked scans) took 13.8 s against 12.2 s, because one core streams through the arrays faster than eight threads with atomics and scattered writes.
+
 The 1024³ stages on the typewriter picture (`RealCascadeTest.Picture_GivesA1024Mesh`), with 29780 voxels at 64³ and 5027 conditioning tokens. One run per stage, 2026-12-19, RTX 3060 12 GB, Direct3D 12, Unity 6000.6.4f1. VRAM is the peak of `nvidia-smi` above idle, one value for both flows and one for both decoders:
 
 | Stage | Time | VRAM |
